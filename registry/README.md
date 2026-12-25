@@ -1,10 +1,10 @@
 # Lumen Plugin Registry (`registry/`)
 
-Declarative plugin catalog for [Lumen Studio](https://wynnmod.github.io/lumen-studio/).
+Declarative plugin catalog for [Lumen Studio](https://lumenio.github.io/lumen-studio/).
 
 External and community plugin developers **never need to submit PRs to the `lumen` firmware repository**:
 
-1. Scaffold a standalone plugin via `lumen-build init` using [`lumen/sdk`](https://github.com/wynnmod/lumen/tree/main/sdk) (`pip install "git+https://github.com/wynnmod/lumen.git#subdirectory=sdk"`) and build a relocatable `.LMD` with embedded `LMET` v1 metadata.
+1. Scaffold a standalone plugin via `lumen-build init` using [`lumen/sdk`](https://github.com/LumenIO/lumen/tree/main/sdk) (`pip install "git+https://github.com/LumenIO/lumen.git#subdirectory=sdk"`) and build a relocatable `.LMD` with embedded `LMET` v1 metadata.
 2. Publish your compiled `.LMD` as a GitHub Release asset in your own repository.
 3. Submit a PR here adding a single file `registry/plugins/<PLUGIN_ID>.json`:
 

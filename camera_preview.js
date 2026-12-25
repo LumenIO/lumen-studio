@@ -1,5 +1,5 @@
 // Lumen Studio — Pixel-Authentic 960x640 S5M2 In-Camera Preview Engine (Zero Hardcoding)
-// Visual chrome, FDL vector lettering (`assets/lettering.js`), OpenVG icons (`#lm-*`),
+// Visual chrome, OpenVG icons (`#lm-*`), system sans-serif typography,
 // raised category rail, sliding segment tracks, 5-bar meters, 8.4cqw toggles, section dividers,
 // and right-edge cascade drawer are ported 1-to-1 from `docs/01-specs/design/`.
 // Menu tree, icons, rows, presets, HUDs, overlays & photo styles are 100% driven by
@@ -8,7 +8,6 @@
 import { EXTRACTED_PLUGIN_HOOKS } from './extracted_hooks.js';
 import { inspectLmdWithVm } from './lumen_vm.js';
 import { parseLmod } from './binary_inspect.js';
-import { lettering } from './assets/lettering.js';
 
 export const LUMEN_CAMERA_THEMES = [
   { id: 0, key: 'daylight',     nameZh: '极简亮白', nameEn: 'Daylight',     panel: '#ffffff', active: '#121212', isLight: true },
@@ -186,19 +185,7 @@ function lmIcon(symName) {
 function lmWord(text) {
   if (!text) return '';
   const str = String(text);
-  // Use authentic S5M2 V3.7 FDL/OpenVG vector outlines when available (identical to design/main.js!)
-  if (Object.hasOwn(lettering, str) || (str.length <= 16 && [...str].every(ch => Object.hasOwn(lettering, ch)))) {
-    const parts = Object.hasOwn(lettering, str) ? [str] : [...str];
-    let width = 0;
-    const paths = parts.map(part => {
-      const [advance, d] = lettering[part];
-      const shape = `<path transform="translate(${width} 0)" d="${d}"/>`;
-      width += advance;
-      return shape;
-    });
-    const size = parts.length > 1 && width > 6900 ? ' long-name' : '';
-    return `<span class="word${size}"><span class="copy">${esc(str)}</span><svg aria-hidden="true" viewBox="0 0 ${width} 1000">${paths.join('')}</svg></span>`;
-  }
+  // Render labels directly with local system sans-serif fonts (no proprietary firmware fonts bundled).
   return `<span class="word text-run">${esc(str)}</span>`;
 }
 

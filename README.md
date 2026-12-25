@@ -4,11 +4,11 @@
 
 ## 在线访问与本地预览
 
-- **在线 GitHub Pages**：https://wynnmod.github.io/lumen-studio/（独立公开仓库 `wynnmod/lumen-studio`，HTTPS 原生支持 File System Access API 与 WebSerial）
+- **在线 GitHub Pages**：https://lumenio.github.io/lumen-studio/（独立公开仓库 [`LumenIO/lumen-studio`](https://github.com/LumenIO/lumen-studio)，HTTPS 原生支持 File System Access API 与 WebSerial）
 - **本地预览**：在仓库根目录启动静态服务，打开 `http://127.0.0.1:4174/`：
 
 ```sh
-python3 -m http.server 4174 --bind 127.0.0.1 --directory docs/01-specs/marketplace
+python3 -m http.server 4174 --bind 127.0.0.1
 ```
 
 页面自带 4 个即时交互演示场景（ABI v15 全功能 SD 卡、旧版 ABI v11 SD 卡、USB CDC `04DA:FFFE` 热推直连、空白卡装机），同时在 Chrome / Edge 桌面端支持**真实打开本地 SD 卡目录**（File System Access API）与**真实 WebSerial CDC-ACM 握手**，并支持拖入任意真实 `.LMD` / `.BIN` / `.upd` 文件执行离线二进制解析。
@@ -75,10 +75,16 @@ python3 -m http.server 4174 --bind 127.0.0.1 --directory docs/01-specs/marketpla
 ## 四、文件结构
 
 - [index.html](index.html) — 3 栏原生桌面级 SPA 入口（探索插件 / 机内预览 / 已装与队列 / SD 固件刷写 / 二进制检测）
-- [styles.css](styles.css) & [lumen_screen.css](lumen_screen.css) — 工作台样式 + 1:1 复刻自 `docs/01-specs/design/` 的实机 960×640 `cqw` 界面样式与 OpenVG 图标（配合 `assets/lettering.js` FDL 矢量字库）
+- [styles.css](styles.css) & [lumen_screen.css](lumen_screen.css) — 工作台样式 + 1:1 复刻自 `docs/01-specs/design/` 的实机 960×640 `cqw` 界面样式与 OpenVG 图标（使用宿主系统无衬线字体渲染，不随仓库分发商业字库）
 - [lumen_vm.js](lumen_vm.js) — 浏览器端纯 JS AArch64 整数沙箱虚拟机（`LumenCoreVM`），直接运行真实 `.LMD` 机器码并拦截 `osd_register_page`、`osd_mount`、`osd_register_hud`、`osd_register_overlay`、`ps_mgr->register_style` 与实时 `get_item()`/`on_action()` 回调
 - [extracted_hooks.js](extracted_hooks.js) — 由 `node tools/extract_lumen_hooks.mjs` 通过 `LumenCoreVM` 从 22 枚真实 `.LMD` 二进制自动提取的 Core ABI v15 菜单/钩子快照（零硬编码）
 - [camera_preview.js](camera_preview.js) — 100% 钩子驱动的 S5M2 3:2 机内界面渲染器（复刻 `s5m2_ui_mount.h` 分类排序、子页、内联行、分段器、多行抽屉与中英切换，支持拖入任意新 `.LMD` 实时适配）
 - [catalog.js](catalog.js) — 全部 22 枚 L3 插件元数据、多版本 Core 发布记录、固件目录与 `LMET` v1 规范定义
 - [binary_inspect.js](binary_inspect.js) — 浏览器端真实 `LMOD v1/v2`、`LMET v1`、`UPD\0` 解析器及 SD / Wi-Fi / WebSerial 适配器
 - [app.js](app.js) — 版本匹配引擎、依赖拓扑排序、互斥处理与多视图交互控制器
+
+---
+
+## 许可证
+
+本仓库以 [MIT License](LICENSE) 开源发布，不包含任何松下官方固件二进制、商业字库或解密密钥。
