@@ -18,6 +18,7 @@ import {
   CORE_RELEASES,
   PLUGIN_CATALOG,
   applyStudioRegistryData,
+  createEmptyDevice,
   getL1PatchManifest,
   getLocalBuildRecipe,
   getPluginById,
@@ -26,6 +27,7 @@ import {
 import {
   BinaryUnavailableError,
   CALIBRATION_WINDOWS,
+  CLEAN_BODY_STEPS,
   DRIVER_KIT_MANIFEST,
   STOCK_LOADER1_H1_V37,
   SVC_EEP_SIG_INDEX,
@@ -43,20 +45,25 @@ import {
   classifyLoader1H1,
   crc32,
   deleteRealSdFile,
+  evaluateCleanBodyProgress,
   extractS5m2KeyFromLink,
   fetchVerifiedStudioBinary,
   loadSafetyState,
+  loadWizardState,
   parseRomBackupTxt,
   parseUpd,
   recordCalibrationBackup,
   recordFlashEvent,
   resetFirstFlashPrompt,
+  resetWizardState,
   routeAuxFileToSdPath,
   runCalibrationDumpSession,
   runSvcSigUnlockSelftest,
   runSvcSigUnlockSession,
+  saveWizardState,
   scanRealSdDirectory,
   sha256Hex,
+  shouldAutoOpenCleanBodyWizard,
   svcFrameChecksum,
   synthesizeLmdBinary,
   verifyRealSdFirmwareFull,
@@ -896,12 +903,72 @@ function testCameraPreviewRendering() {
   console.log('  [PASS] 3:2 in-camera preview (SDBENCH, RAMDUMP, REC_MGR@Quality, STA/AP Wi-Fi)');
 }
 
+function testCleanBodyWizardStateAndProgression() {
+  assert.equal(CLEAN_BODY_STEPS.length, 6, 'clean-body wizard has 6 chronological steps');
+  assert.deepEqual(
+    CLEAN_BODY_STEPS.map(s => s.id),
+    ['prep', 'backup', 'build', 'write', 'flash', 'deploy'],
+    'clean-body wizard enforces true chronological hardware order (build & write SD BEFORE USB sig-unlock)'
+  );
+
+  const emptyDev = createEmptyDevice();
+  assert.equal(emptyDev.channel, 'none', 'default state is honest disconnected real hardware (no demo profile)');
+  assert.equal(emptyDev.installed.length, 0);
+  assert.equal(emptyDev.core.present, false);
+
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+
+  // Fresh browser + clean stock body -> auto-opens #/start when no explicit hash
+  const safetyFresh = loadSafetyState(mockStorage);
+  let wiz = loadWizardState(mockStorage);
+  assert.equal(shouldAutoOpenCleanBodyWizard({ hash: '', safety: safetyFresh, wizard: wiz }), true);
+  assert.equal(shouldAutoOpenCleanBodyWizard({ hash: '#/market', safety: safetyFresh, wizard: wiz }), false);
+  assert.equal(shouldAutoOpenCleanBodyWizard({ hash: '#/firmware', safety: safetyFresh, wizard: wiz }), false);
+
+  // Progression across all 6 steps
+  let p = evaluateCleanBodyProgress(wiz, {});
+  assert.equal(p.completedCount, 0);
+  assert.equal(p.recommendedStep, 0);
+  assert.equal(p.allDone, false);
+
+  wiz = saveWizardState({ ...wiz, prepV37Checked: true, prepGearChecked: true, prepRiskChecked: true, activeStep: 1 }, mockStorage);
+  assert.equal(loadWizardState(mockStorage).activeStep, 1);
+  p = evaluateCleanBodyProgress(wiz, { calBackedUp: true, firmwareReady: true, firmwareOnRealSd: true, usbUnlocked: true });
+  assert.equal(p.steps[0].done, true);
+  assert.equal(p.steps[1].done, true);
+  assert.equal(p.steps[2].done, true);
+  assert.equal(p.steps[3].done, true);
+  assert.equal(p.steps[4].done, false, 'USB unlock alone does not finish step 5 until user confirms camera finished flashing 3.8');
+  assert.equal(p.recommendedStep, 4);
+
+  wiz = saveWizardState({ ...wiz, cameraFlashedV38: true }, mockStorage);
+  p = evaluateCleanBodyProgress(wiz, { calBackedUp: true, firmwareReady: true, firmwareOnRealSd: true, coreOnRealSd: true });
+  assert.equal(p.completedCount, 6);
+  assert.equal(p.allDone, true);
+
+  // Dismissed / already-has-base / flashed-before -> does NOT hijack root landing
+  const wizSkip = saveWizardState({ ...wiz, alreadyHasBase: true, dismissedLanding: true }, mockStorage);
+  assert.equal(shouldAutoOpenCleanBodyWizard({ hash: '', safety: safetyFresh, wizard: wizSkip }), false);
+
+  const safetyFlashed = recordFlashEvent({ action: 'webusb-sig-unlock', target: '04DA:2370' }, mockStorage);
+  const wizReset = resetWizardState(mockStorage);
+  assert.equal(wizReset.activeStep, 0);
+  assert.equal(shouldAutoOpenCleanBodyWizard({ hash: '', safety: safetyFlashed, wizard: wizReset }), false);
+
+  console.log('  [PASS] clean-body 6-step onboarding wizard state, chronological order & auto-entry rules');
+}
+
 async function main() {
   console.log('[test_studio] running Lumen Studio verification suite...');
   testRegistryHydration();
   await testWebUsbSigUnlockProtocol();
   await testDriverKitZipAndEncodings();
   testUpdAndLoader1Guards();
+  testCleanBodyWizardStateAndProgression();
   await testRealSdStreamingAndManagement();
   testAuxRouting();
   await testCalibrationBackupAndSafetyState();

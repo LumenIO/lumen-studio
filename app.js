@@ -1,18 +1,19 @@
 // Lumen Studio — Native 3-Pane SPA Application Controller
-// Features: Hash routing (#/market, #/sd, #/firmware, #/inspector), persistent 3-pane master-detail
-// inspector, Cmd+K Command Palette, pointer specular glow, Core ABI version matching, real SD /
-// WebSerial CDC-ACM adapters, and live LMOD / LMET v1 / UPD binary inspection.
+// Features: Hash routing (#/start, #/market, #/preview, #/sd, #/firmware, #/inspector),
+// 6-step clean-body onboarding wizard, persistent 3-pane master-detail inspector, Cmd+K
+// Command Palette, Core ABI version matching, real SD / Wi-Fi / WebUSB / WebSerial adapters,
+// and live LMOD / LMET v1 / UPD binary inspection.
 
 import {
   CATEGORIES,
   CORE_RELEASES,
-  DEMO_PROFILES,
   FIRMWARE_CATALOG,
   FW_CAP_LABELS,
   LMET_C_SNIPPET,
   LMET_SPEC_FIELDS,
   PLUGIN_CATALOG,
   VERIFY_TIERS,
+  createEmptyDevice,
   getL1PatchManifest,
   getLocalBuildRecipe,
   getPluginById,
@@ -23,6 +24,7 @@ import {
 import {
   BinaryUnavailableError,
   CALIBRATION_WINDOWS,
+  CLEAN_BODY_STEPS,
   ZADIG_HOMEPAGE_URL,
   ZADIG_OFFICIAL_URL,
   backupRealSdConfigAndLogs,
@@ -34,10 +36,12 @@ import {
   connectWifiDevServer,
   deleteRealSdFile,
   detectClientPlatform,
+  evaluateCleanBodyProgress,
   fetchVerifiedStudioBinary,
   formatBytes,
   getBrowserCapabilities,
   loadSafetyState,
+  loadWizardState,
   openRealSdDirectory,
   parseLmod,
   parseRomBackupTxt,
@@ -45,6 +49,7 @@ import {
   recordCalibrationBackup,
   recordFlashEvent,
   resetFirstFlashPrompt,
+  resetWizardState,
   resolvePluginCompatibility,
   routeAuxFileToSdPath,
   runSvcSigUnlockSelftest,
@@ -52,9 +57,11 @@ import {
   runWebUsbExtractS5m2Key,
   runWebUsbSigUnlock,
   saveSafetyState,
+  saveWizardState,
   scanRealSdDirectory,
   serializeListTxt,
   sha256Hex,
+  shouldAutoOpenCleanBodyWizard,
   synthesizeLmdBinary,
   topoSortPlugins,
   verifyRealSdFirmwareFull,
@@ -138,12 +145,16 @@ function getPluginIcon(plugin) {
 }
 
 // ---- Application State ----
-const VALID_VIEWS = ['market', 'preview', 'sd', 'firmware', 'inspector'];
+const LUMEN_GITHUB_URL = 'https://github.com/LumenIO/lumen';
+const STUDIO_GITHUB_URL = 'https://github.com/LumenIO/lumen-studio';
+const VALID_VIEWS = ['start', 'market', 'preview', 'sd', 'firmware', 'inspector'];
 
 const state = {
   view: 'market',
+  wizard: loadWizardState(),
+  wizardFwMode: 'patch-v37', // 'patch-v37' | 'local'
   theme: localStorage.getItem('lumen.studio.spa.theme') || 'dark',
-  device: clone(DEMO_PROFILES.modern_abi15),
+  device: createEmptyDevice(),
   realRootHandle: null,
   webSerialConn: null,
   localLmdOverrides: new Map(), // pluginId -> { bytes, filename, sha256 }
@@ -251,10 +262,115 @@ function esc(str) {
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function getLatestCore() { return CORE_RELEASES[0]; }
 function getInstalled(id) { return state.device.installed.find(x => x.id === id) || null; }
-function isUsbMode() { return state.device.channel === 'sim-cdc' || state.device.channel === 'real-cdc'; }
-function isWifiMode() { return state.device.channel === 'sim-wifi' || state.device.channel === 'real-wifi'; }
+function isUsbMode() { return state.device.channel === 'real-cdc'; }
+function isWifiMode() { return state.device.channel === 'real-wifi'; }
 function isRealHardwareChannel() {
   return state.device.channel === 'real-sd' || state.device.channel === 'real-wifi' || state.device.channel === 'real-cdc';
+}
+function ensureRealConnectionForWrite(actionLabel = '写入设备', { allowCdc = false } = {}) {
+  const ok = state.device.channel === 'real-sd'
+    || state.device.channel === 'real-wifi'
+    || (allowCdc && state.device.channel === 'real-cdc');
+  if (ok) return true;
+  showToast(`请先连接真实 SD 卡目录或相机 Wi-Fi 后再${actionLabel}（也可直接导出离线 LUMIX-SD.zip 手动拷卡）`);
+  openConnModal();
+  return false;
+}
+function disconnectRealHardware() {
+  state.realRootHandle = null;
+  state.webSerialConn = null;
+  state.device = createEmptyDevice();
+  state.listDirty = false;
+  showToast('已断开当前设备连接');
+  state.shouldAnimateStage = false;
+  renderApp();
+}
+function patchWizard(patch) {
+  state.wizard = saveWizardState({ ...state.wizard, ...patch });
+  return state.wizard;
+}
+function getWizardProgress() {
+  const isRealSd = state.device.channel === 'real-sd' && Boolean(state.realRootHandle);
+  const fwReady = Boolean(
+    state.patchBuildResult ||
+    (state.localFwParsed?.valid && state.localFwParsed?.versionOk && state.localFwParsed?.bootChainOk)
+  );
+  const fwOnRealSd = Boolean(
+    isRealSd &&
+    state.device.sdFirmware?.present &&
+    state.device.sdFirmware?.versionOk !== false &&
+    state.device.sdFirmware?.loader1Ok !== false
+  );
+  return evaluateCleanBodyProgress(state.wizard, {
+    calBackedUp: Boolean(state.safety.calibrationBackup?.completed),
+    firmwareReady: fwReady,
+    firmwareOnRealSd: fwOnRealSd,
+    usbUnlocked: Boolean(state.usbUnlockResult?.ok && state.usbUnlockResult?.unlocked),
+    hasFlashedBefore: Boolean(state.safety.hasFlashedBefore),
+    coreOnRealSd: Boolean(isRealSd && state.device.core?.present),
+  });
+}
+function setWizardStep(idx) {
+  const clamped = Math.max(0, Math.min(CLEAN_BODY_STEPS.length - 1, Number(idx) || 0));
+  patchWizard({ activeStep: clamped });
+  state.shouldAnimateStage = false;
+  renderApp();
+  document.getElementById('stage-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+}
+async function mountRealSdDirect() {
+  try {
+    const scanned = await openRealSdDirectory();
+    state.realRootHandle = scanned.rootHandle;
+    state.device = scanned;
+    state.listDirty = false;
+    let vmLoaded = 0;
+    for (const it of (scanned.installed || [])) {
+      if (it.rawBytes && it.valid) {
+        try {
+          registerLiveLmdBinary(it.rawBytes, `${it.id}.LMD`, { isCustom: !lookupPlugin(it.id) });
+          vmLoaded++;
+        } catch {}
+      }
+    }
+    showToast(`已挂载真实 SD 卡：${scanned.rootHandle.name}${vmLoaded ? ` · 识别 ${vmLoaded} 枚插件` : ''}`);
+    state.shouldAnimateStage = false;
+    renderApp();
+    return true;
+  } catch (err) {
+    if (err.name !== 'AbortError') showToast(err.message || '打开 SD 卡目录失败');
+    return false;
+  }
+}
+async function deleteCurrentSdRootFirmware() {
+  const fname = state.device.sdFirmware?.filename;
+  if (!fname) return;
+  if (state.device.channel === 'real-sd' && state.realRootHandle) {
+    try {
+      await deleteRealSdFile(state.realRootHandle, [fname]);
+      state.device = await scanRealSdDirectory(state.realRootHandle);
+      showToast(`已从真实 SD 卡删除根目录 /${fname}`);
+    } catch (err) {
+      showToast(`删除卡上固件失败：${err.message || err}`);
+      return;
+    }
+    state.shouldAnimateStage = false;
+    renderApp();
+    return;
+  }
+  if (state.device.channel === 'real-wifi' && state.device.wifiState?.supportsSdDelete) {
+    try {
+      await wifiSdDelete(state.device.wifiState.baseUrl, state.device.wifiState.token, `/${fname}`);
+      showToast(`已通过 Wi-Fi DFS_Delete 删除根目录 /${fname}`);
+    } catch (err) {
+      showToast(`Wi-Fi 删除固件失败：${err.message || err}`);
+      return;
+    }
+  } else {
+    showToast('已移除根目录固件文件');
+  }
+  state.device.sdFirmware = { present: false, filename: null };
+  state.shouldAnimateStage = false;
+  renderApp();
 }
 function isCoreOutdated() { return !state.device.core.present || state.device.core.abiVer < getLatestCore().abiVer; }
 function hasRealPluginBinary(plugin) {
@@ -479,10 +595,10 @@ async function runVerifiedTransfer({ title, subtitle, steps, onComplete }) {
 
 // ---- Core, WIFISRV, Plugin, ZIP Export & Firmware Write Actions ----
 async function installCore(coreRel) {
+  if (!ensureRealConnectionForWrite('部署 LumenCore')) return;
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
   const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
   const isWifi = isWifiMode();
-  const requireReal = isRealHardwareChannel();
   let resolved = null;
 
   await runVerifiedTransfer({
@@ -494,10 +610,9 @@ async function installCore(coreRel) {
       {
         label: '获取并校验 LUMEN.LMD（SHA-256 + LMOD + LMET v1）',
         run: async () => {
-          resolved = await resolveCoreBlob(coreRel, { requireReal });
+          resolved = await resolveCoreBlob(coreRel, { requireReal: true });
           const p = resolved.parsed;
-          const srcLabel = resolved.source === 'sim-demo' ? '离线模拟样本' : `真实编译产物 (${resolved.source})`;
-          return `${srcLabel} · ${formatBytes(resolved.size)} · core_abi=${p?.lmet?.coreAbiProvided || coreRel.abiVer} · CRC32=0x${resolved.crc32}`;
+          return `真实编译产物 (${resolved.source}) · ${formatBytes(resolved.size)} · core_abi=${p?.lmet?.coreAbiProvided || coreRel.abiVer} · CRC32=0x${resolved.crc32}`;
         },
       },
       {
@@ -512,10 +627,7 @@ async function installCore(coreRel) {
             const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], resolved.bytes, progress);
             return `真实 SD 卡写入并逐字节回读通过 · CRC32=0x${res.crc32}`;
           }
-          await sleep(220);
-          return isWifi
-            ? `Wi-Fi /api/v1/update (target=core) 已落盘 /LUMIX/LUMEN.LMD (${formatBytes(resolved.size)} · 下次重启生效)`
-            : `已写入 /LUMIX/LUMEN.LMD (${formatBytes(resolved.size)} · CRC32=0x${resolved.crc32})`;
+          throw new Error('未检测到已连接的真实 SD 卡或相机 Wi-Fi');
         },
       },
       {
@@ -526,17 +638,8 @@ async function installCore(coreRel) {
     onComplete: async () => {
       if (isRealSd) {
         state.device = await scanRealSdDirectory(state.realRootHandle);
-      } else {
-        state.device.core = {
-          present: true, filename: 'LUMEN.LMD', version: coreRel.version,
-          abiVer: coreRel.abiVer, targetFw: coreRel.targetFw, crc32: resolved?.crc32 || coreRel.crc32,
-          size: resolved?.size || coreRel.size, commit: coreRel.commit,
-          detectSource: `LMET v1 内嵌元数据 (ABI v${coreRel.abiVer})`,
-          coreLog: state.device.core.coreLog || `S5M2_CORE_V1 abi=${coreRel.abiVer} seg2=${coreRel.abiVer >= 15 ? 1 : 0}`,
-        };
-        if (coreRel.abiVer >= 15 && !state.device.fwCaps.includes('EXT_TIER2')) {
-          state.device.fwCaps.push('EXT_TIER2');
-        }
+      } else if (isRealWifi) {
+        state.device = await connectWifiDevServer(state.device.wifiState.host, state.device.wifiState.token);
       }
       showToast(`LumenCore 已同步至 v${coreRel.version} (ABI v${coreRel.abiVer})`);
     },
@@ -544,6 +647,7 @@ async function installCore(coreRel) {
 }
 
 async function installWifisrv() {
+  if (!ensureRealConnectionForWrite('更新 WIFISRV.ELF')) return;
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
   const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
   const isWifi = isWifiMode();
@@ -556,7 +660,7 @@ async function installWifisrv() {
       {
         label: '获取并校验 WIFISRV.ELF (SHA-256)',
         run: async () => {
-          resolved = await resolveWifisrvBlob({ requireReal: isRealHardwareChannel() });
+          resolved = await resolveWifisrvBlob({ requireReal: true });
           return `已校验真实编译产物 · ${formatBytes(resolved.size)} · SHA-256=${resolved.sha256.slice(0, 12)}…`;
         },
       },
@@ -572,13 +676,14 @@ async function installWifisrv() {
             const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'WIFISRV.ELF'], resolved.bytes, progress);
             return `真实 SD 卡写入并回读一致 · CRC32=0x${res.crc32}`;
           }
-          await sleep(220);
-          return `已更新模拟介质 /LUMIX/WIFISRV.ELF (${formatBytes(resolved.size)})`;
+          throw new Error('未检测到已连接的真实 SD 卡或相机 Wi-Fi');
         },
       },
     ],
-    onComplete: () => {
-      if (!state.device.auxPresent.includes('\\LUMIX\\WIFISRV.ELF')) {
+    onComplete: async () => {
+      if (isRealSd) {
+        state.device = await scanRealSdDirectory(state.realRootHandle);
+      } else if (!state.device.auxPresent.includes('\\LUMIX\\WIFISRV.ELF')) {
         state.device.auxPresent.push('\\LUMIX\\WIFISRV.ELF');
       }
       showToast('WIFISRV.ELF 已更新并通过校验');
@@ -701,6 +806,9 @@ async function exportSdZipBundle(idsIterable, { includeWifisrv = true } = {}) {
       },
     ],
     onComplete: () => {
+      if (state.view === 'start') {
+        patchWizard({ sdRuntimeDeployed: true });
+      }
       showToast(skippedStock.length
         ? `已导出 LUMIX-SD.zip（未含本地原厂资产插件：${skippedStock.join(', ')}）`
         : '已导出 LUMIX-SD.zip，直接解压到 SD 卡根目录即可');
@@ -729,12 +837,13 @@ function upsertInstalled(id, verObj, enabled, crcOvr, sizeOvr) {
 async function installPlugin(pluginId, versionObj, opts = {}) {
   const plugin = lookupPlugin(pluginId);
   if (!plugin) return;
+  if (!ensureRealConnectionForWrite(`写入 ${plugin.filename}`, { allowCdc: Boolean(opts.hotpushOnly) })) return;
   const abi = state.device.core.present ? state.device.core.abiVer : 0;
   const ver = versionObj || resolvePluginCompatibility(plugin, abi, state.device.fwCaps).bestVersion || plugin.versions[0];
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
   const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
   const isWifi = isWifiMode();
-  const requireReal = isRealHardwareChannel();
+  const requireReal = true;
 
   if (opts.hotpushOnly) {
     let resolved = null;
@@ -998,10 +1107,8 @@ async function saveCurrentListTxt() {
       },
     });
   } else {
-    state.listDirty = false;
-    showToast(`LIST.TXT 已同步至${isWifiMode() ? ' Wi-Fi 相机 SD 映像' : '当前卡映像'}（相机重启生效）`);
-    state.shouldAnimateStage = false;
-    renderApp();
+    showToast('请先连接真实 SD 卡或相机 Wi-Fi 后再保存 LIST.TXT（或使用右侧「导出 LIST.TXT」）');
+    openConnModal();
   }
 }
 
@@ -1031,9 +1138,8 @@ async function rescanCurrentSd() {
       renderApp();
       showToast(`已刷新 Wi-Fi 实机 SD 清单（${connected.installed.length} 枚插件）`);
     } else {
-      state.listDirty = false;
-      showToast('当前为模拟介质；连接真实 SD 卡或 Wi-Fi 后可实时重扫磁盘');
-      renderApp();
+      showToast('尚未连接真实 SD 卡或相机 Wi-Fi，请先选择连接通道');
+      openConnModal();
     }
   } catch (err) {
     showToast(`重新扫描失败：${err.message || err}`);
@@ -1043,6 +1149,7 @@ async function rescanCurrentSd() {
 async function importLocalLmdsToSd(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
+  if (!ensureRealConnectionForWrite('导入本地 .LMD 到 SD 卡')) return;
   const validated = [];
   for (const file of files) {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1275,6 +1382,7 @@ async function verifyCurrentSdFirmwareFull() {
 async function uploadAuxFilesToSd(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
+  if (!ensureRealConnectionForWrite('写入配套外部文件')) return;
   const plan = [];
   try {
     for (const file of files) {
@@ -1308,8 +1416,7 @@ async function uploadAuxFilesToSd(fileList) {
           const res = await writeRealSdFileWithVerify(state.realRootHandle, item.route.segments, item.bytes, progress);
           return `真实 SD 卡已写入 ${item.route.label} · CRC32=0x${res.crc32}`;
         }
-        await sleep(160);
-        return `已写入模拟介质 ${item.route.label} (${formatBytes(item.bytes.length)})`;
+        throw new Error('未检测到已连接的真实 SD 卡或相机 Wi-Fi');
       },
     })),
     onComplete: async () => {
@@ -1402,11 +1509,16 @@ async function initializeBlankSdCard(presetKey) {
     if (getStudioSync().wifisrv_binary) {
       await installWifisrv();
     }
-    return;
+  } else {
+    await installBatchPlugins(preset.ids);
+    if (getStudioSync().wifisrv_binary && !state.device.auxPresent.includes('\\LUMIX\\WIFISRV.ELF')) {
+      await installWifisrv();
+    }
   }
-  await installBatchPlugins(preset.ids);
-  if (getStudioSync().wifisrv_binary && !state.device.auxPresent.includes('\\LUMIX\\WIFISRV.ELF')) {
-    await installWifisrv();
+  if (state.view === 'start' && state.device.core.present) {
+    patchWizard({ sdRuntimeDeployed: true });
+    state.shouldAnimateStage = false;
+    renderApp();
   }
 }
 
@@ -1710,6 +1822,10 @@ function openFirstFlashSafetyModal({ actionLabel, targetName, proceed }) {
   const jumpToCal = (mode) => {
     modal.close();
     state.calMode = mode;
+    if (state.view === 'start') {
+      setWizardStep(1);
+      return;
+    }
     if (state.view !== 'firmware') navigate('firmware', { animate: false });
     else { state.shouldAnimateStage = false; renderStageContent(); }
     setTimeout(() => document.getElementById('cal-backup-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
@@ -1727,20 +1843,28 @@ function openFirstFlashSafetyModal({ actionLabel, targetName, proceed }) {
   modal.showModal();
 }
 
-async function writeSelectedFirmware({ bypassFirstFlashGate = false } = {}) {
-  const isLocal = state.fwSourceMode === 'local' || state.fwSourceMode === 'patch-v37';
+async function writeSelectedFirmware({ bypassFirstFlashGate = false, forceLocal = false } = {}) {
+  const isLocal = forceLocal || state.fwSourceMode === 'local' || state.fwSourceMode === 'patch-v37';
   const fw = isLocal ? state.localFwParsed : FIRMWARE_CATALOG.find(f => f.id === state.selectedFwId);
   if (!fw) return;
-  if (isLocal && (!fw.valid || !fw.versionOk || !fw.bootChainOk)) {
+  if (!isLocal || !state.localFwBytes) {
+    showToast('公开网页不托管松下 .BIN 固件整包；请先在「V3.7 构建」生成或在「导入」载入本机 .BIN / MC8223.upd');
+    state.fwSourceMode = 'patch-v37';
+    state.shouldAnimateStage = false;
+    renderApp();
+    return;
+  }
+  if (!fw.valid || !fw.versionOk || !fw.bootChainOk) {
     showToast('当前本地固件未通过引导链、版本或 CRC32 门禁，已阻止写入');
     return;
   }
+  if (!ensureRealConnectionForWrite(`写入 /${fw.filename}`)) return;
   const isRecovery = Boolean(fw.isRecovery || fw.isRecoveryFile);
   if (!bypassFirstFlashGate && !isRecovery && !state.safety.hasFlashedBefore) {
     openFirstFlashSafetyModal({
       actionLabel: `首次写入基座固件 /${fw.filename}`,
       targetName: `${fw.modelId} · ${fw.fwVersion}`,
-      proceed: () => writeSelectedFirmware({ bypassFirstFlashGate: true }),
+      proceed: () => writeSelectedFirmware({ bypassFirstFlashGate: true, forceLocal }),
     });
     return;
   }
@@ -1752,15 +1876,6 @@ async function writeSelectedFirmware({ bypassFirstFlashGate = false } = {}) {
   if (isWifi && !wifiSupportsFw) {
     showToast('当前相机 WIFISRV.ELF 为旧版，请先更新 Core/WIFISRV 或切换 SD 卡直写');
     openConnModal();
-    return;
-  }
-
-  // Strictly refuse fake-writing catalog placeholders onto a REAL SD card or REAL camera!
-  if ((isRealSd || isRealWifi) && (!isLocal || !state.localFwBytes)) {
-    showToast('公开网页不托管松下 .BIN 固件整包；请在「本地导入」选取电脑上打好的 .BIN 或 MC8223.upd 再写入真卡');
-    state.fwSourceMode = 'local';
-    state.shouldAnimateStage = false;
-    renderApp();
     return;
   }
 
@@ -2138,6 +2253,7 @@ async function runInBrowserPureL1Patch() {
     state.patchBuildResult = { ...res, elapsedSec };
     state.localFwBytes = res.bytes;
     state.localFwParsed = res.parsed;
+    state.fwSourceMode = 'patch-v37';
     showToast(`纯 L1 固件 S5M2_V38.BIN 构建成功 (${elapsedSec}s · CRC32=0x${res.crc32})，可直接写入 SD 卡或下载`);
   } catch (err) {
     state.patchBuildError = err.message || String(err);
@@ -2157,41 +2273,49 @@ function renderSidebar() {
   const updatables = getUpdatablePlugins();
   const outdatedCore = isCoreOutdated();
   const latestCore = getLatestCore();
+  const wizProg = getWizardProgress();
+  const connected = isRealHardwareChannel();
 
-  // 1. Connected Hardware Card
+  // 1. Connected Hardware Card (100% real channels only)
   const hwEl = document.getElementById('sidebar-hardware');
-  const dotCls = !dev.core.present ? 'is-muted' : (outdatedCore ? 'is-warn' : '');
+  const dotCls = !connected ? 'is-muted' : (!dev.core.present ? 'is-warn' : (outdatedCore ? 'is-warn' : ''));
   const chLabel = dev.channel === 'real-sd' ? '真实 SD 卡直写'
     : dev.channel === 'real-wifi' ? 'Wi-Fi 实机直连'
-    : dev.channel === 'sim-wifi' ? '模拟 Wi-Fi 直连'
     : dev.channel === 'real-cdc' ? 'USB CDC 实机'
-    : dev.channel === 'sim-cdc' ? '模拟 USB CDC'
-    : '模拟 SD 介质';
+    : '未连接真实设备';
 
   hwEl.innerHTML = `
-    <button class="hw-card" id="side-hw-btn" type="button" title="切换连接通道或模拟场景">
+    <button class="hw-card ${connected ? '' : 'is-disconnected'}" id="side-hw-btn" type="button" title="连接真实 SD 卡、Wi-Fi 或 USB，并查看各通道操作引导">
       <div class="hw-card-top">
         <span class="hw-channel"><span class="hw-dot ${dotCls}"></span>${esc(chLabel)}</span>
         <svg class="ic muted" aria-hidden="true"><use href="#ic-right"/></svg>
       </div>
-      <div class="hw-drive">${esc(dev.driveLabel)}</div>
+      <div class="hw-drive">${esc(connected ? dev.driveLabel : '连接 SD 卡 / Wi-Fi / USB')}</div>
       <div class="hw-core-row">
-        <span class="muted">LumenCore</span>
-        <span class="mono ${dev.core.present ? (outdatedCore ? 'tone-warn' : 'tone-ok') : 'tone-danger'}">
-          ${dev.core.present ? `v${esc(dev.core.version)} · ABI v${dev.core.abiVer}` : '未安装'}
+        <span class="muted">${connected ? 'LumenCore' : '接入指引'}</span>
+        <span class="mono ${!connected ? 'tone-accent' : (dev.core.present ? (outdatedCore ? 'tone-warn' : 'tone-ok') : 'tone-danger')}">
+          ${!connected
+            ? '查看 4 种通道 →'
+            : (dev.core.present ? `v${esc(dev.core.version)} · ABI v${dev.core.abiVer}` : '未安装')}
         </span>
       </div>
     </button>
   `;
   document.getElementById('side-hw-btn').addEventListener('click', openConnModal);
 
-  // 2. Primary App Navigation
+  // 2. Primary App Navigation (Clean-Body Onboarding Wizard pinned at #1!)
+  const startBadge = wizProg.allDone
+    ? '已完成'
+    : (wizProg.completedCount > 0 ? `${wizProg.completedCount}/${wizProg.totalSteps} 步` : '从这开始');
+  const startAccent = !wizProg.allDone && !state.safety.hasFlashedBefore && !state.wizard.alreadyHasBase;
+
   const navItems = [
-    { id: 'market',    icon: 'ic-grid',   label: '探索插件',   badge: state.batchIds.size ? `已选 ${state.batchIds.size}` : `${PLUGIN_CATALOG.length}`, accent: state.batchIds.size > 0 },
-    { id: 'preview',   icon: 'ic-camera', label: '机内预览',   badge: `${getPreviewEnabledIds().length} 生效`, accent: Boolean(state.previewCustomIds) },
-    { id: 'sd',        icon: 'ic-card',   label: '已装与队列', badge: updatables.length ? `${updatables.length} 更新` : `${dev.installed.length}`, accent: updatables.length > 0 },
-    { id: 'firmware',  icon: 'ic-chip',   label: 'SD 固件刷写', badge: dev.sdFirmware?.present ? dev.sdFirmware.fwVersion : '空', accent: false },
-    { id: 'inspector', icon: 'ic-hex',    label: '二进制检测', badge: 'LMET', accent: false },
+    { id: 'start',     icon: 'ic-compass', label: '纯净机身向导', badge: startBadge, accent: startAccent },
+    { id: 'market',    icon: 'ic-grid',    label: '探索插件',    badge: state.batchIds.size ? `已选 ${state.batchIds.size}` : `${PLUGIN_CATALOG.length}`, accent: state.batchIds.size > 0 },
+    { id: 'preview',   icon: 'ic-camera',  label: '机内预览',    badge: `${getPreviewEnabledIds().length} 生效`, accent: Boolean(state.previewCustomIds) },
+    { id: 'sd',        icon: 'ic-card',    label: '已装与队列',  badge: updatables.length ? `${updatables.length} 更新` : `${dev.installed.length}`, accent: updatables.length > 0 },
+    { id: 'firmware',  icon: 'ic-chip',    label: 'SD 固件刷写', badge: dev.sdFirmware?.present ? dev.sdFirmware.fwVersion : '工作台', accent: false },
+    { id: 'inspector', icon: 'ic-hex',     label: '二进制检测',  badge: 'LMET', accent: false },
   ];
 
   const navEl = document.getElementById('side-nav');
@@ -2209,9 +2333,25 @@ function renderSidebar() {
     btn.addEventListener('click', () => navigate(btn.dataset.navView));
   });
 
-  // 3. Contextual Category Filters in Sidebar
+  // 3. Contextual Sidebar Panel (Wizard Steps on #/start, Categories on #/market, Telemetry elsewhere)
   const catEl = document.getElementById('side-categories');
-  if (state.view === 'market') {
+  if (state.view === 'start') {
+    catEl.innerHTML = `
+      <div class="side-label">纯净机身 6 步路线</div>
+      ${wizProg.steps.map((st, idx) => `
+        <button class="cat-item wiz-side-step ${state.wizard.activeStep === idx ? 'is-selected' : ''} ${st.done ? 'is-done' : ''}" data-side-wiz="${idx}" type="button">
+          <span class="wiz-side-step-l">
+            <span class="wiz-side-num">${st.done ? '✓' : st.num}</span>
+            <span>${esc(st.short)}</span>
+          </span>
+          <span class="nav-count ${st.done ? 'tone-ok' : ''}">${st.done ? '就绪' : `Step ${st.num}`}</span>
+        </button>
+      `).join('')}
+    `;
+    catEl.querySelectorAll('[data-side-wiz]').forEach(btn => {
+      btn.addEventListener('click', () => setWizardStep(Number(btn.dataset.sideWiz)));
+    });
+  } else if (state.view === 'market') {
     catEl.innerHTML = `
       <div class="side-label">按功能域浏览</div>
       ${CATEGORIES.map(c => {
@@ -2249,9 +2389,9 @@ function renderSidebar() {
   const ciBuiltCnt = PLUGIN_CATALOG.filter(p => Boolean(p.distPath || p.downloadUrl)).length;
 
   dockEl.innerHTML = `
-    ${outdatedCore ? `
+    ${connected && outdatedCore ? `
       <div class="dock-upgrade">
-        <div><strong>${dev.core.present ? `发现新版 Core ABI v${latestCore.abiVer}` : '尚未部署 LumenCore'}</strong></div>
+        <div><strong>${dev.core.present ? `发现新版 Core ABI v${latestCore.abiVer}` : '当前 SD 卡尚未部署 LumenCore'}</strong></div>
         <button class="btn-primary btn-sm btn-full" id="dock-upgrade-btn" type="button">
           ${dev.core.present ? `热更新 LUMEN.LMD` : `部署 LUMEN.LMD`}
         </button>
@@ -2268,14 +2408,24 @@ function renderSidebar() {
       <svg class="ic" aria-hidden="true"><use href="#${isWifiMode() ? 'ic-wifi' : 'ic-usb'}"/></svg>
       <span>连接 SD / Wi-Fi / USB</span>
     </button>
+    <div class="repo-links-row" aria-label="GitHub 开源仓库">
+      <a class="repo-link-pill" href="${LUMEN_GITHUB_URL}" target="_blank" rel="noopener noreferrer" title="Lumen 固件底座与插件源码仓库 (LumenIO/lumen)">
+        <svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>
+        <span>lumen ↗</span>
+      </a>
+      <a class="repo-link-pill" href="${STUDIO_GITHUB_URL}" target="_blank" rel="noopener noreferrer" title="Lumen Studio 网页工作台源码仓库 (LumenIO/lumen-studio)">
+        <svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>
+        <span>studio ↗</span>
+      </a>
+    </div>
   `;
   document.getElementById('dock-upgrade-btn')?.addEventListener('click', () => installCore(latestCore));
   document.getElementById('dock-sync-btn')?.addEventListener('click', openSyncModal);
   document.getElementById('dock-conn-btn')?.addEventListener('click', openConnModal);
 
-  // 5. Mobile Bottom Tab Bar
+  // 5. Mobile Bottom Tab Bar (6 tabs, Clean-Body Wizard first!)
   const mBar = document.getElementById('mobile-tabbar');
-  const mLabels = { market: '市场', preview: '预览', sd: '已装', firmware: '固件', inspector: '检测' };
+  const mLabels = { start: '向导', market: '市场', preview: '预览', sd: '已装', firmware: '固件', inspector: '检测' };
   mBar.innerHTML = navItems.map(n => `
     <button class="m-tab ${state.view === n.id ? 'is-active' : ''}" data-m-view="${n.id}" type="button">
       <svg class="ic" aria-hidden="true"><use href="#${n.icon}"/></svg>
@@ -2295,6 +2445,7 @@ function renderStageBar() {
   const dev = state.device;
   const updatables = getUpdatablePlugins();
   const titles = {
+    start: '纯净机身向导',
     market: '探索插件',
     preview: '机内预览',
     sd: 'SD 卡管理',
@@ -2303,7 +2454,12 @@ function renderStageBar() {
   };
 
   let contextualControls = '';
-  if (state.view === 'market') {
+  if (state.view === 'start') {
+    contextualControls = `
+      <button class="btn-secondary btn-sm desktop-seg" id="bar-wiz-to-fw" type="button">专家固件页</button>
+      <button class="btn-primary btn-sm" id="bar-wiz-skip-market" type="button" title="我已刷好 L1 底座，直接前往插件市场">去插件市场 →</button>
+    `;
+  } else if (state.view === 'market') {
     contextualControls = `
       <div class="segmented desktop-seg market-filter-seg" role="tablist" aria-label="兼容性筛选">
         <button class="seg-btn ${state.compatFilter === 'all' ? 'is-active' : ''}" data-cf="all" type="button">全部</button>
@@ -2369,6 +2525,9 @@ function renderStageBar() {
         </span>
         <kbd class="kbd">⌘K</kbd>
       </button>
+      <a class="icon-btn" id="bar-github-link" href="${LUMEN_GITHUB_URL}" target="_blank" rel="noopener noreferrer" title="打开 GitHub 主仓库 (LumenIO/lumen)" aria-label="打开 Lumen GitHub 仓库">
+        <svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>
+      </a>
       <button class="icon-btn mobile-only" id="mobile-theme-btn" type="button" title="切换主题" aria-label="切换主题">
         <svg class="ic" aria-hidden="true"><use href="#ic-theme"/></svg>
       </button>
@@ -2438,6 +2597,12 @@ function renderStageBar() {
     renderApp();
   });
 
+  document.getElementById('bar-wiz-to-fw')?.addEventListener('click', () => navigate('firmware'));
+  document.getElementById('bar-wiz-skip-market')?.addEventListener('click', () => {
+    patchWizard({ alreadyHasBase: true, dismissedLanding: true });
+    navigate('market');
+  });
+
   document.getElementById('bar-save-list')?.addEventListener('click', saveCurrentListTxt);
 }
 
@@ -2445,7 +2610,8 @@ function renderStageContent() {
   const scroll = document.getElementById('stage-scroll');
   const animCls = state.shouldAnimateStage ? 'stage-enter' : '';
 
-  if (state.view === 'market') renderMarketStage(scroll, animCls);
+  if (state.view === 'start') renderStartStage(scroll, animCls);
+  else if (state.view === 'market') renderMarketStage(scroll, animCls);
   else if (state.view === 'preview') renderPreviewStage(scroll, animCls);
   else if (state.view === 'sd') renderSdStage(scroll, animCls);
   else if (state.view === 'firmware') renderFirmwareStage(scroll, animCls);
@@ -2468,9 +2634,13 @@ function getPreviewEnabledIds() {
   if (state.previewCustomIds) {
     return allOrder.filter(id => state.previewCustomIds.has(id));
   }
-  const ids = new Set(state.device.installed.filter(x => x.enabled).map(x => x.id));
-  customLiveIds.forEach(id => ids.add(id));
-  return allOrder.filter(id => ids.has(id));
+  if (isRealHardwareChannel()) {
+    const ids = new Set(state.device.installed.filter(x => x.enabled).map(x => x.id));
+    customLiveIds.forEach(id => ids.add(id));
+    return allOrder.filter(id => ids.has(id));
+  }
+  const fallback = new Set([...PREVIEW_BUNDLES.cinema.ids, ...customLiveIds]);
+  return allOrder.filter(id => fallback.has(id));
 }
 
 function jumpToBatchPreview(idsIterable, presetTag = 'batch') {
@@ -2540,11 +2710,12 @@ async function loadDroppedLmdIntoPreview(file) {
 async function installBatchPlugins(idsIterable) {
   const rawIds = Array.from(idsIterable);
   if (!rawIds.length) return;
+  if (!ensureRealConnectionForWrite(`批量写入 ${rawIds.length} 枚插件`)) return;
   const abi = state.device.core.present ? state.device.core.abiVer : 0;
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
   const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
   const isWifi = isWifiMode();
-  const requireReal = isRealHardwareChannel();
+  const requireReal = true;
 
   // Auto-resolve dependencies
   const fullSet = new Set(rawIds);
@@ -2882,13 +3053,14 @@ function renderPreviewStage(container, animCls) {
 // ---- Stage View 1: Market ----
 function renderMarketStage(container, animCls) {
   const dev = state.device;
-  const abi = dev.core.present ? dev.core.abiVer : 0;
-  const caps = dev.fwCaps || [];
+  const connected = isRealHardwareChannel();
   const latestCore = getLatestCore();
+  const abi = connected ? (dev.core.present ? dev.core.abiVer : 0) : latestCore.abiVer;
+  const caps = dev.fwCaps || [];
 
   const items = PLUGIN_CATALOG.map(p => {
     const compat = resolvePluginCompatibility(p, abi, caps);
-    const inst = getInstalled(p.id);
+    const inst = connected ? getInstalled(p.id) : null;
     const hasUpdate = Boolean(inst && compat.bestVersion && inst.ver !== compat.bestVersion.ver);
     return { p, compat, inst, hasUpdate };
   }).filter(({ p, compat, hasUpdate }) => {
@@ -2912,12 +3084,22 @@ function renderMarketStage(container, animCls) {
   }
 
   let statusBanner = '';
-  if (!dev.core.present) {
+  if (!connected) {
+    statusBanner = `
+      <div class="banner-strip is-info">
+        <div class="banner-left">
+          <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-card"/></svg>
+          <span>尚未连接真实 SD 卡或相机：现在可直接浏览全部插件、预览机内菜单、下载 <span class="mono">.LMD</span> 或导出离线 <span class="mono">LUMIX-SD.zip</span>；连接设备后支持一键直写与回读校验。</span>
+        </div>
+        <button class="btn-secondary btn-sm" id="st-open-conn" type="button">连接真实设备</button>
+      </div>
+    `;
+  } else if (!dev.core.present) {
     statusBanner = `
       <div class="banner-strip is-warn">
         <div class="banner-left">
           <svg class="ic tone-warn" aria-hidden="true"><use href="#ic-alert"/></svg>
-          <span>当前介质未检测到 <strong>LUMEN.LMD</strong>，请先部署 Core ABI v${latestCore.abiVer} 再写入插件。</span>
+          <span>当前真实介质未检测到 <strong>LUMEN.LMD</strong>，请先部署 Core ABI v${latestCore.abiVer} 再写入插件。</span>
         </div>
         <button class="btn-primary btn-sm" id="st-deploy-core" type="button">一键部署 Core</button>
       </div>
@@ -2959,9 +3141,31 @@ function renderMarketStage(container, animCls) {
   }
 
   const showSpotlight = state.category === 'all' && state.compatFilter === 'all' && !state.search.trim();
+  const wizProg = getWizardProgress();
+  const showCleanBodyEntry = !state.safety.hasFlashedBefore && !state.wizard.alreadyHasBase && !wizProg.allDone;
 
   container.innerHTML = `
     <div class="${animCls}">
+      ${showCleanBodyEntry ? `
+        <section class="market-start-banner" aria-label="纯净原厂机身装机向导入口">
+          <div class="market-start-left">
+            <div class="market-start-icon">
+              <svg class="ic" aria-hidden="true"><use href="#ic-compass"/></svg>
+            </div>
+            <div style="min-width:0;">
+              <div class="market-start-title">手持纯净原厂 DC-S5M2？不知道从哪一步开始？</div>
+              <div class="market-start-sub">先按 6 步向导刷入一次 V3.80 底座（备份校准 → 浏览器生成 .BIN → 写卡 → USB 跳签），之后插卡即用全套插件。</div>
+            </div>
+          </div>
+          <div class="market-start-actions">
+            <button class="btn-primary btn-sm" id="market-open-start-wiz" type="button">
+              <span>${wizProg.completedCount > 0 ? `继续纯净机身向导 (${wizProg.completedCount}/${wizProg.totalSteps})` : '从这里开始装机向导 →'}</span>
+            </button>
+            <button class="btn-ghost" id="market-dismiss-start-wiz" type="button">我已刷好底座</button>
+          </div>
+        </section>
+      ` : ''}
+
       <!-- Mobile Filter & Category Quick Controls -->
       <div class="mobile-cat-bar">
         <div class="segmented" style="width:100%;justify-content:space-between;margin-bottom:4px;">
@@ -3105,6 +3309,13 @@ function renderMarketStage(container, animCls) {
     state.shouldAnimateStage = false;
     renderApp();
   });
+  document.getElementById('market-open-start-wiz')?.addEventListener('click', () => navigate('start'));
+  document.getElementById('market-dismiss-start-wiz')?.addEventListener('click', () => {
+    patchWizard({ alreadyHasBase: true, dismissedLanding: true });
+    showToast('已隐藏新手入口；随时可从左侧「纯净机身向导」重新打开');
+    state.shouldAnimateStage = false;
+    renderApp();
+  });
   document.getElementById('st-deploy-core')?.addEventListener('click', () => installCore(latestCore));
   document.getElementById('st-upgrade-core')?.addEventListener('click', () => installCore(latestCore));
   document.getElementById('st-open-conn')?.addEventListener('click', openConnModal);
@@ -3169,6 +3380,102 @@ function renderMarketStage(container, animCls) {
 // ---- Stage View 2: Visual SD Card & Installed Queue ----
 function renderSdStage(container, animCls) {
   const dev = state.device;
+  const connected = isRealHardwareChannel();
+  const caps = getBrowserCapabilities();
+
+  if (!connected) {
+    container.innerHTML = `
+      <div class="${animCls}">
+        <section class="sd-connect-hub" aria-label="连接真实 SD 卡或相机引导">
+          <div class="sd-connect-head">
+            <div>
+              <div class="wizard-eyebrow" style="margin-bottom:6px;">
+                <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+                <span>真实硬件直连 · 零模拟数据</span>
+              </div>
+              <h2 style="margin:0;font-size:1.1875rem;font-weight:750;">连接你的 SD 卡或相机以管理已装插件</h2>
+              <p class="muted" style="margin:6px 0 0;font-size:var(--text-body);line-height:1.55;">
+                如果你手里是<strong>还没刷过 Lumen 的纯净原厂 DC-S5M2</strong>，请先前往 <button class="inline-link-btn" id="sd-hub-goto-start" type="button">纯净机身 6 步装机向导 →</button>；如已刷好底座，请任选下方真实通道接入：
+              </p>
+            </div>
+          </div>
+
+          <div class="real-entry-grid">
+            <div class="real-entry-card">
+              <div class="real-entry-head">
+                <div class="real-entry-title">
+                  <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-card"/></svg>
+                  <strong>方式 1 · 挂载真实 SD 卡目录（最推荐）</strong>
+                </div>
+                <span class="status-dot-tag ${caps.fsAccess ? 'is-ok' : 'is-warn'}">${caps.fsAccess ? 'Chrome / Edge 就绪' : '需 Chrome / Edge'}</span>
+              </div>
+              <ol class="real-entry-steps">
+                <li>将相机 SD 卡插入电脑读卡器（日常使用完整插件推荐 <strong>64 GiB+ exFAT SDXC</strong>）。</li>
+                <li>点击下方按钮，在弹窗中选中 SD 卡<strong>最顶层根目录</strong>（含 <span class="mono">DCIM</span> 或 <span class="mono">LUMIX</span> 的那一层）并授权读写。</li>
+                <li>支持自动识别 Core ABI、启停排序 <span class="mono">LIST.TXT</span>、一键备份 <span class="mono">UD_A/UD_B</span> 与 4 MiB 流式 CRC32 回读校验。</li>
+              </ol>
+              <div class="real-entry-actions">
+                <button class="btn-primary btn-sm" id="sd-hub-mount-sd" type="button">
+                  <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+                  <span>选择 SD 卡根目录</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="real-entry-card">
+              <div class="real-entry-head">
+                <div class="real-entry-title">
+                  <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-wifi"/></svg>
+                  <strong>方式 2 · Wi-Fi 无线直连（免拔卡）</strong>
+                </div>
+                <span class="status-dot-tag is-info">需 WIFISRV.ELF</span>
+              </div>
+              <ol class="real-entry-steps">
+                <li>相机需已刷入含 <span class="mono">lumen_shmboot</span> 底座且卡上有 <span class="mono">/LUMIX/WIFISRV.ELF</span>。</li>
+                <li>机内打开 <strong>Lumen → 扩展 → Wi-Fi 调试服务</strong>，选择 <strong>AP 热点</strong>（<span class="mono">192.168.54.1:8765</span>）或 <strong>STA 局域网</strong>。</li>
+                <li>电脑连上同一网络，点击下方打开连接面板，输入屏幕显示的 IP 与 <strong>6 位 PIN 码</strong>即可无线管理。</li>
+              </ol>
+              <div class="real-entry-actions">
+                <button class="btn-secondary btn-sm" id="sd-hub-open-conn" type="button">
+                  <svg class="ic" aria-hidden="true"><use href="#ic-wifi"/></svg>
+                  <span>打开 Wi-Fi / USB 连接面板</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="real-entry-card">
+              <div class="real-entry-head">
+                <div class="real-entry-title">
+                  <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-zip"/></svg>
+                  <strong>方式 3 · 导出离线 SD 卡包（全浏览器通用）</strong>
+                </div>
+                <span class="status-dot-tag is-muted">Safari / Firefox / 移动端</span>
+              </div>
+              <ol class="real-entry-steps">
+                <li>无需连接读卡器或授权目录，浏览器直接拉取经 SHA-256 校验的真实 <span class="mono">LUMEN.LMD</span>、<span class="mono">WIFISRV.ELF</span> 与精选插件。</li>
+                <li>下载生成 <span class="mono">LUMIX-SD.zip</span> 后，将压缩包内的 <span class="mono">LUMIX</span> 文件夹直接解压覆盖到 SD 卡根目录即可。</li>
+              </ol>
+              <div class="real-entry-actions">
+                <button class="btn-secondary btn-sm" data-sd-hub-zip="all_round" type="button">导出推荐全能套装 (.zip)</button>
+                <button class="btn-secondary btn-sm" data-sd-hub-zip="cinema" type="button">导出电影视频套装 (.zip)</button>
+                <button class="btn-ghost" data-sd-hub-zip="core_only" type="button">仅 Core + Wi-Fi (.zip)</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    container.querySelector('#sd-hub-goto-start')?.addEventListener('click', () => navigate('start'));
+    container.querySelector('#sd-hub-mount-sd')?.addEventListener('click', mountRealSdDirect);
+    container.querySelector('#sd-hub-open-conn')?.addEventListener('click', openConnModal);
+    container.querySelectorAll('[data-sd-hub-zip]').forEach(btn => btn.addEventListener('click', () => {
+      const pr = BLANK_SD_PRESETS[btn.dataset.sdHubZip];
+      if (pr) exportSdZipBundle(pr.ids);
+    }));
+    return;
+  }
+
   const issues = checkDependencyAndConflicts(dev.installed);
   const enabledCount = dev.installed.filter(x => x.enabled).length;
   const totalBytes = dev.installed.reduce((s, x) => s + (x.size || 0), 0) + (dev.core.size || 0);
@@ -3408,13 +3715,567 @@ function renderSdStage(container, animCls) {
   }));
 }
 
-// ---- Stage View 3: Firmware Studio & WebUSB Signature Unlock ----
-function renderFirmwareStage(container, animCls) {
-  const cur = state.device.sdFirmware;
-  const wifiOn = isWifiMode();
-  const wifiCanStream = Boolean(state.device.wifiState?.supportsFirmwareRootBin);
+// ---- Shared Interactive Firmware & Clean-Body Wizard Modules ----
+function renderOsDriverSectionHtml(caps) {
+  return `
+    <div class="driver-section">
+      <div class="driver-head">
+        <span class="driver-title">
+          USB 服务模式驱动配置（当前系统：${caps.platform === 'windows' ? 'Windows' : caps.platform === 'macos' ? 'macOS' : caps.platform === 'linux' ? 'Linux' : '桌面端'}）
+        </span>
+        <div class="segmented" role="tablist" aria-label="操作系统驱动说明">
+          <button class="seg-btn ${state.driverTab === 'windows' ? 'is-active' : ''}" data-drv-tab="windows" type="button">Windows 驱动</button>
+          <button class="seg-btn ${state.driverTab === 'macos' ? 'is-active' : ''}" data-drv-tab="macos" type="button">macOS</button>
+          <button class="seg-btn ${state.driverTab === 'linux' ? 'is-active' : ''}" data-drv-tab="linux" type="button">Linux</button>
+        </div>
+      </div>
+
+      ${state.driverTab === 'windows' ? `
+        <div class="driver-panel">
+          <p>Windows 10/11 需为服务模式设备 <span class="mono">04DA:2370</span> 一次性绑定系统内置 <strong>WinUSB</strong> 驱动并写入 WebUSB 必需的 <span class="mono">DeviceInterfaceGUIDs</span>（完全兼容 <strong>Secure Boot</strong>，同时附带 <span class="mono">04DA:FFFE</span> 串口驱动配置与一键卸载脚本）。</p>
+          <div class="driver-actions">
+            <button class="btn-primary btn-sm" id="btn-dl-win-driver" type="button" ${state.driverDownloading ? 'disabled' : ''}>
+              <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+              <span>${state.driverDownloading ? '正在打包驱动…' : '下载 Windows 驱动包 (.zip)'}</span>
+            </button>
+            <a class="btn-secondary btn-sm" href="${ZADIG_OFFICIAL_URL}" target="_blank" rel="noopener noreferrer">
+              下载官方 Zadig 2.9 (.exe)
+            </a>
+            <a class="sync-link" href="${ZADIG_HOMEPAGE_URL}" target="_blank" rel="noopener noreferrer">Zadig 官网 ↗</a>
+          </div>
+          <ol class="usb-steps-ol">
+            <li>相机按住 <strong>[Playback] + [AF-ON]</strong> 开机 2 秒松手后连接 USB，解压驱动包并双击 <span class="mono">windows\\双击一键配置WinUSB驱动.bat</span>。</li>
+            <li>向导支持一键调用官方 Zadig 2.9 或零下载绑定 Windows 自带 <span class="mono">WinUsb Device</span>，并自动补全注册表 <span class="mono">DeviceInterfaceGUIDs</span>。</li>
+            <li>配置完毕后即可在浏览器直连 <span class="mono">04DA:2370</span> 读取密钥与跳签；日后如需还原，运行 <span class="mono">卸载恢复默认驱动.bat</span> 即可无痕清理。</li>
+          </ol>
+        </div>
+      ` : state.driverTab === 'macos' ? `
+        <div class="driver-panel">
+          <p><strong>macOS Chrome / Edge 原生免驱动</strong>：服务模式 <span class="mono">04DA:2370</span>（Vendor Class <span class="mono">0xFF</span>）与 USB 串口 <span class="mono">04DA:FFFE</span> 均无内核抢占，相机进入服务模式插线后可直接在浏览器连接。</p>
+          <p>如浏览器提示访问被拒绝或接口被占用，请先关闭正在占用该设备的终端脚本（如 <span class="mono">s5m2_sig_unlock.py</span> / libusb），重新插拔 USB 数据线后再试。</p>
+        </div>
+      ` : `
+        <div class="driver-panel">
+          <p>Linux 桌面端 Chrome / Edge 需添加 udev 权限规则，放行普通用户访问 <span class="mono">04DA:2370</span> 与 <span class="mono">04DA:FFFE</span>：</p>
+          <div class="driver-actions">
+            <button class="btn-secondary btn-sm" id="btn-dl-linux-udev" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+              <span>下载 99-lumen-s5m2.rules</span>
+            </button>
+            <button class="btn-ghost" id="btn-copy-linux-udev" type="button">复制安装命令</button>
+          </div>
+          <div class="driver-cmd-row">
+            <code>sudo install -m 644 99-lumen-s5m2.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger</code>
+          </div>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function bindOsDriverSectionEvents(root) {
+  root.querySelectorAll('[data-drv-tab]').forEach(btn => btn.addEventListener('click', () => {
+    state.driverTab = btn.dataset.drvTab;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  root.querySelector('#btn-dl-win-driver')?.addEventListener('click', downloadWindowsDriverKit);
+  root.querySelector('#btn-dl-linux-udev')?.addEventListener('click', downloadLinuxUdevRule);
+  root.querySelector('#btn-copy-linux-udev')?.addEventListener('click', async () => {
+    const cmd = 'sudo install -m 644 99-lumen-s5m2.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger';
+    try { await navigator.clipboard.writeText(cmd); showToast('已复制 Linux udev 安装命令'); } catch { showToast(cmd); }
+  });
+}
+
+function renderCalibrationSectionHtml({ inWizard = false } = {}) {
+  const romFiles = getAllRomBackupFiles();
+  const calBackedUp = Boolean(state.safety.calibrationBackup?.completed);
+  const hasResumeCache = Array.from(state.calResumeMap.values()).some(v => (v?.doneHalfwords || 0) > 0);
+  const completedCachedRegions = CALIBRATION_WINDOWS.filter(w => {
+    const c = state.calResumeMap.get(w.id);
+    return c && c.doneHalfwords === w.halfwords;
+  }).length;
+  const selCalBytes = CALIBRATION_WINDOWS.filter(w => state.calSelectedRegions.has(w.id)).reduce((s, w) => s + w.bytes, 0);
+  const selCalMins = Math.max(1, Math.round((selCalBytes / 900) / 60));
+  const isRealSd = state.device.channel === 'real-sd' && Boolean(state.realRootHandle);
+
+  return `
+    <section class="cal-card ${inWizard ? 'is-embedded' : ''}" id="cal-backup-card" aria-label="出厂校准数据备份">
+      <div class="usb-unlock-head">
+        <div class="usb-unlock-head-left">
+          <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-shield"/></svg>
+          <div>
+            <strong style="font-size:var(--text-sub);">出厂校准数据备份（EEPROM · 一机一密，首次刷前必做）</strong>
+            <div class="muted" style="font-size:var(--text-meta);">支持相机原厂 <span class="mono">ROM BACKUP (DSC→SD)</span> 完整 480 KB 归档，或 WebUSB <span class="mono">04DA:2370</span> 严格只读 <span class="mono">0x75</span> 免拔卡备份</div>
+          </div>
+        </div>
+        <span class="status-dot-tag ${calBackedUp ? 'is-ok' : 'is-warn'}">
+          ${calBackedUp ? `已备份 (${esc((state.safety.calibrationBackup.areas || []).join('/') || 'EEPROM')})` : '尚未备份'}
+        </span>
+      </div>
+
+      <div class="cal-status-bar">
+        <div class="cal-status-items">
+          <span>本地校准备份：<strong>${calBackedUp ? esc((state.safety.calibrationBackup.backedUpAt || '').replace('T', ' ').slice(0, 16)) : '无记录'}</strong></span>
+          <span>·</span>
+          <span>本地刷机状态：<strong>${state.safety.hasFlashedBefore ? `已刷过（首次 ${esc((state.safety.firstFlashAt || '').slice(0, 10))}）` : '首次（刷前将弹窗提醒）'}</strong></span>
+          ${(state.safety.hasFlashedBefore || calBackedUp) ? `<button class="btn-ghost" id="btn-reset-first-flash" type="button" style="height:24px;padding:0 8px;" title="重置本浏览器的首次刷机提醒记录">重置首次提示</button>` : ''}
+        </div>
+        <div class="segmented cal-mode-seg" role="tablist" aria-label="校准备份方式">
+          <button class="seg-btn ${state.calMode === 'rom-backup' ? 'is-active' : ''}" data-cal-mode="rom-backup" type="button">ROM BACKUP (推荐)</button>
+          <button class="seg-btn ${state.calMode === 'webusb' ? 'is-active' : ''}" data-cal-mode="webusb" type="button">WebUSB 直读</button>
+        </div>
+      </div>
+
+      <div class="usb-unlock-body">
+        ${state.calMode === 'rom-backup' ? `
+          <ol class="usb-steps-ol">
+            <li>将相机顶部<strong>驱动拨盘拨到 [Single]（单拍）</strong>、模式转盘置为照片档，插入 SD 卡后关机。</li>
+            <li>按住 <strong>[Playback] + [AF-ON]</strong> 开机约 2 秒松手 → 按 <strong>MENU/SET → 设置 (SETUP) → ROM BACKUP</strong>。</li>
+            <li><strong>仅选择 <span class="mono">DSC→SD</span></strong> 等待几秒导出（<span class="tone-danger">切勿触碰任何 <span class="mono">SDALL→DSC</span> 或 <span class="mono">ADJFLAG</span> 写入项</span>），完成后直接关机退出服务模式。</li>
+            <li>SD 卡根目录会生成 <span class="mono">S5M2A.TXT</span>（校准）、<span class="mono">S5M2F.TXT</span>（固定）、<span class="mono">S5M2U.TXT</span>（用户）、<span class="mono">S5M2K.TXT</span>（坏点）、<span class="mono">S5M2X.TXT</span>（串扰）合计 480 KB。挂载 SD 卡将自动识别，也可点击下方按钮直接选取。</li>
+          </ol>
+
+          <div class="usb-unlock-actions">
+            ${!isRealSd ? `
+              <button class="btn-secondary btn-sm" id="cal-mount-sd-btn" type="button">
+                <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+                <span>挂载 SD 卡自动扫描 S5M2*.TXT</span>
+              </button>
+            ` : ''}
+            <label class="btn-secondary btn-sm" style="cursor:pointer;">
+              <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+              <span>选取本地 S5M2*.TXT 文件</span>
+              <input type="file" id="cal-rom-input" accept=".txt,.TXT" multiple hidden>
+            </label>
+            <button class="btn-primary btn-sm" id="cal-rom-export-zip" type="button" ${romFiles.length === 0 ? 'disabled' : ''}>
+              <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+              <span>校验并导出校准备份 ZIP${romFiles.length ? ` (${romFiles.length} 个文件)` : ''}</span>
+            </button>
+            ${state.calRomFiles.length ? `<button class="btn-ghost" id="cal-rom-clear" type="button">清空已选</button>` : ''}
+          </div>
+
+          ${romFiles.length ? `
+            <div class="cal-file-list">
+              ${romFiles.map(f => `
+                <div class="cal-file-row">
+                  <div>
+                    <strong class="mono">${esc(f.filename)}</strong>
+                    <span class="muted" style="margin-left:8px;">AREA=${esc(f.area)} · ${formatBytes(f.size)} · 非零 ${f.nonZeroPct}% · CRC32=0x${esc(f.crc32)}</span>
+                  </div>
+                  <span class="status-dot-tag ${f.sizeOk && f.nonZero > 0 ? 'is-ok' : 'is-warn'}">
+                    ${f.fromSd ? 'SD 卡直读 · ' : ''}${f.sizeOk ? (f.nonZero > 0 ? '校验通过' : '全零警告') : '长度异常'}
+                  </span>
+                </div>
+              `).join('')}
+            </div>
+          ` : `<div class="fw-meta-note">尚未检测到 <span class="mono">S5M2*.TXT</span>：在真实 SD 卡执行完 <span class="mono">DSC→SD</span> 后点击「挂载 SD 卡自动扫描」或「选取本地 S5M2*.TXT 文件」，即可一键校验并打包含 <span class="mono">SHA256SUMS.txt</span> 的离线归档（含机身序列号，请离线保管切勿分享）。</div>`}
+        ` : `
+          <div class="fw-meta-note">
+            <strong>100% 严格只读 <span class="mono">0x75</span>（零写入）</strong>：读取前强制校验 V3.7 代码位基线 <span class="mono">0x41D1EE8B4</span> 并以 2 ms 节流防竞态。因服务模式协议速率约 0.7–1.1 KB/s，每 128 KB 约需 2–3 分钟（期间持续通信相机不会自动关机）；若中途超时掉线，<strong>已读字节自动保留为断点</strong>，拔插 USB 后可无缝续读。如需包含 256 KB 坏点表 <span class="mono">KIZU</span>，建议切回左侧 <span class="mono">ROM BACKUP</span>。
+          </div>
+
+          <div class="cal-region-grid">
+            ${CALIBRATION_WINDOWS.map(w => {
+              const checked = state.calSelectedRegions.has(w.id);
+              const cached = state.calResumeMap.get(w.id);
+              const donePct = cached ? Math.round((cached.doneHalfwords / w.halfwords) * 100) : 0;
+              return `
+                <label class="cal-region-item ${checked ? 'is-checked' : ''}">
+                  <input type="checkbox" data-cal-reg="${w.id}" ${checked ? 'checked' : ''} ${state.calWebUsbBusy ? 'disabled' : ''}>
+                  <div class="cal-region-info">
+                    <div class="cal-region-top">
+                      <span>${esc(w.name)}</span>
+                      <span class="mono muted">${donePct > 0 ? (donePct >= 100 ? '已读 100%' : `断点 ${donePct}%`) : formatBytes(w.bytes)}</span>
+                    </div>
+                    <span class="cal-region-desc">${esc(w.desc)} · <span class="mono">${esc(w.physHex)}</span></span>
+                  </div>
+                </label>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="usb-unlock-actions">
+            <button class="btn-primary btn-sm" id="cal-usb-start" type="button" ${state.calWebUsbBusy || selCalBytes === 0 ? 'disabled' : ''}>
+              <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+              <span>${state.calWebUsbBusy ? '正在只读校准区…' : (hasResumeCache ? `从断点继续读取 (${formatBytes(selCalBytes)})` : `连接 04DA:2370 只读备份 (${formatBytes(selCalBytes)} · 约 ${selCalMins} 分钟)`)}</span>
+            </button>
+            ${state.calWebUsbBusy ? `<button class="btn-secondary btn-sm" id="cal-usb-pause" type="button">暂停并保留断点</button>` : ''}
+            ${(!state.calWebUsbBusy && (completedCachedRegions > 0 || state.calLastRegions.length > 0)) ? `<button class="btn-secondary btn-sm" id="cal-usb-export-partial" type="button">导出已读备份 ZIP</button>` : ''}
+            ${(!state.calWebUsbBusy && hasResumeCache) ? `<button class="btn-ghost" id="cal-usb-clear-resume" type="button">清空断点缓存</button>` : ''}
+          </div>
+
+          ${(state.calWebUsbBusy || state.calProgress) ? `
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div class="progress-track"><div class="progress-fill" id="cal-prog-fill" style="width:${state.calProgress?.pct || 0}%;"></div></div>
+              <div class="cal-prog-meta">
+                <span class="mono" id="cal-prog-text">${state.calProgress ? `${esc(state.calProgress.regionName)}：${formatBytes(state.calProgress.globalDoneBytes)} / ${formatBytes(state.calProgress.globalTotalBytes)} (${state.calProgress.pct}%)` : '等待连接 04DA:2370 并校验 V3.7 基线…'}</span>
+              </div>
+            </div>
+          ` : ''}
+
+          ${state.calLogs.length ? `<pre class="usb-unlock-log" id="cal-usb-log">${esc(state.calLogs.join('\n'))}</pre>` : ''}
+        `}
+      </div>
+    </section>
+  `;
+}
+
+function bindCalibrationSectionEvents(root) {
+  root.querySelector('#btn-reset-first-flash')?.addEventListener('click', () => {
+    state.safety = resetFirstFlashPrompt({ clearBackup: false });
+    showToast('已重置本浏览器首次刷机记录（下次刷入/跳签前将重新提示确认备份）');
+    state.shouldAnimateStage = false;
+    renderApp();
+  });
+  root.querySelector('#cal-mount-sd-btn')?.addEventListener('click', mountRealSdDirect);
+  root.querySelectorAll('[data-cal-mode]').forEach(btn => btn.addEventListener('click', () => {
+    state.calMode = btn.dataset.calMode;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  root.querySelector('#cal-rom-input')?.addEventListener('change', (e) => {
+    importLocalRomBackupFiles(e.target.files);
+    e.target.value = '';
+  });
+  root.querySelector('#cal-rom-export-zip')?.addEventListener('click', exportRomBackupArchive);
+  root.querySelector('#cal-rom-clear')?.addEventListener('click', () => {
+    state.calRomFiles = [];
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  });
+  root.querySelectorAll('[data-cal-reg]').forEach(cb => cb.addEventListener('change', () => {
+    const id = cb.dataset.calReg;
+    if (cb.checked) state.calSelectedRegions.add(id);
+    else state.calSelectedRegions.delete(id);
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  root.querySelector('#cal-usb-start')?.addEventListener('click', startWebUsbCalibrationBackup);
+  root.querySelector('#cal-usb-pause')?.addEventListener('click', () => {
+    state.calAbortCtrl?.abort();
+  });
+  root.querySelector('#cal-usb-export-partial')?.addEventListener('click', exportPartialWebUsbBackup);
+  root.querySelector('#cal-usb-clear-resume')?.addEventListener('click', () => {
+    state.calResumeMap.clear();
+    state.calProgress = null;
+    state.calLogs = [];
+    showToast('已清空 WebUSB 断点缓存');
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  });
+}
+
+function renderPureL1PatcherHtml({ inWizard = false } = {}) {
+  const l1Manifest = getL1PatchManifest();
+  const keyReady = Boolean(state.patchKeyBytes);
+  const stockReady = Boolean(state.stockV37Bytes);
+  const built = state.patchBuildResult;
+  const canBuild = Boolean(l1Manifest && keyReady && stockReady && !state.patchBuildBusy);
+
+  return `
+    <section class="patch-v37-card ${inWizard ? 'is-embedded' : ''}" id="patch-v37-card" aria-label="官方 S5M2 V3.7 原地构建纯 L1 基座固件">
+      <div class="usb-unlock-head">
+        <div class="usb-unlock-head-left">
+          <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-chip"/></svg>
+          <div style="min-width:0;">
+            <strong style="font-size:var(--text-sub);">官方 V3.7 原地构建纯 L1 底座（浏览器纯本地生成 S5M2_V38.BIN）</strong>
+            <div class="muted" style="font-size:var(--text-meta);">仅改 <span class="mono">#6</span>（${l1Manifest ? `${l1Manifest.loader_size} B` : '4 KB'} <span class="mono">sd_loader</span>）与 <span class="mono">#18 eep_fix=1</span>，<span class="mono">01_loader1</span> / <span class="mono">05_program</span> 零改动</div>
+          </div>
+        </div>
+        <span class="status-dot-tag is-info">严格仅支持 DC-S5M2 V3.7</span>
+      </div>
+
+      <div class="usb-unlock-body">
+        <div class="fw-meta-note">
+          <strong>适用范围说明</strong>：本工具<strong>严格仅支持松下官方 DC-S5M2 V3.7 固件</strong>（<span class="mono">0x0374 · 179,207,168 B · SHA-256 ${S5M2_V37_STOCK_SHA256.slice(0, 12)}…</span>），全程在浏览器内存完成，不上传原厂包、不内置任何明文密钥。生成的纯 L1 底座已支持 <span class="mono">LUMEN.LMD</span> 与全部 20+ 纯 SD 插件；如需原生 <span class="mono">USB-SSD</span> / <span class="mono">WIFISRV rfs1</span> 或 <span class="mono">focus_plus</span>，请本机运行 <span class="mono">mods/build.py</span> 后导入。
+        </div>
+
+        <!-- Step A: AES-5 Key -->
+        <div class="patch-step-block">
+          <div class="patch-step-head">
+            <span class="patch-step-title">A. 获取 S5M2 V3.7 固件密钥（零硬编码 · 仅驻留本次内存）</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="status-dot-tag ${keyReady ? 'is-ok' : 'is-muted'}">
+                ${keyReady
+                  ? (state.patchKeySource === 'webusb-camera' ? '已从本机读取 (SHA-256 OK)' : '已本地载入 (SHA-256 OK)')
+                  : '待获取密钥'}
+              </span>
+              ${keyReady ? `<button class="btn-ghost" id="btn-key-clear" type="button" style="height:24px;padding:0 8px;">清除内存密钥</button>` : ''}
+              <div class="segmented cal-mode-seg" role="tablist" aria-label="密钥获取方式">
+                <button class="seg-btn ${state.patchKeyMode === 'webusb' ? 'is-active' : ''}" data-key-mode="webusb" type="button">方案 1：本机秒读 (推荐)</button>
+                <button class="seg-btn ${state.patchKeyMode === 'manual' ? 'is-active' : ''}" data-key-mode="manual" type="button">方案 2：离线手填兜底</button>
+              </div>
+            </div>
+          </div>
+
+          ${state.patchKeyMode === 'webusb' ? `
+            <p class="muted" style="margin:0;font-size:var(--text-meta);line-height:1.55;">
+              相机按 <strong>[Playback] + [AF-ON]</strong> 进入服务模式（<span class="mono">04DA:2370</span>）插线后，点击下方按钮经只读 <span class="mono">0x75</span> 先核验 <strong>V3.7 代码基线</strong>（<span class="mono">0x41D1EE8B4</span>）与 <span class="mono">1.0f</span> 哨兵，约 20 ms 即可从本机 DRAM（<span class="mono">0x4_0F9E6B90</span>）读出 16 B 密钥并核对公开摘要（<span class="mono">${S5M2_AES5_KEY_SHA256.slice(0, 12)}…</span>），绝不显示明文或写入存储。
+            </p>
+            <div class="usb-unlock-actions">
+              <button class="btn-secondary btn-sm" id="btn-key-webusb" type="button" ${state.patchKeyBusy ? 'disabled' : ''}>
+                <svg class="ic" aria-hidden="true"><use href="#ic-key"/></svg>
+                <span>${state.patchKeyBusy ? '正在读取本机 V3.7 密钥…' : (keyReady ? '重新从本机读取 V3.7 密钥' : '连接 04DA:2370 从本机秒读 V3.7 密钥')}</span>
+              </button>
+            </div>
+          ` : `
+            <p class="muted" style="margin:0;font-size:var(--text-meta);line-height:1.55;">
+              离线兜底：无需连接相机，可粘贴 32 位十六进制 S5M2 AES-5 密钥，或直接选择本地 <span class="mono">KEY_DC-S5M2.txt</span> / <span class="mono">KEYS.md</span>（自动按公开 SHA-256 匹配 S5M2 条目，绝不上传或保存）。
+            </p>
+            <div class="key-input-row">
+              <input class="inline-input mono" id="input-key-hex" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 32 位十六进制 S5M2 AES-5 密钥…" aria-label="S5M2 AES-5 密钥">
+              <button class="btn-secondary btn-sm" id="btn-key-apply" type="button">校验载入</button>
+              <label class="btn-secondary btn-sm" style="cursor:pointer;">
+                <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+                <span>导入 .txt / KEYS.md</span>
+                <input type="file" id="input-key-file" accept=".txt,.md,.TXT,.MD" hidden>
+              </label>
+            </div>
+          `}
+          ${state.patchKeyLogs.length ? `<pre class="usb-unlock-log" id="patch-key-log">${esc(state.patchKeyLogs.join('\n'))}</pre>` : ''}
+        </div>
+
+        <!-- Step B: Drop official Panasonic S5M2 V3.7 firmware -->
+        <div class="patch-step-block">
+          <div class="patch-step-head">
+            <span class="patch-step-title">B. 拖入松下官方原厂 S5M2 V3.7 固件（支持 .zip 直拖自动解压 / .bin）</span>
+            <span class="status-dot-tag ${stockReady ? 'is-ok' : (state.stockV37Error ? 'is-danger' : 'is-muted')}" id="stock-v37-status-badge">
+              ${state.stockV37Checking ? esc(state.stockV37StatusMsg || '正在解压 / 校验 SHA-256…') : (stockReady ? '官方 V3.7 验证通过' : (state.stockV37Error ? '版本不符已拒绝' : '等待官方 V3.7'))}
+            </span>
+          </div>
+          <div class="stock-helper-row">
+            <span class="muted">按开源与版权规范本页不托管松下原厂包；从松下全画幅官网下载 <strong>DC-S5M2 Ver.3.7</strong> 后，<strong>无需手动解压</strong>可直接拖入 <span class="mono">.zip</span> 或 <span class="mono">.bin</span>。</span>
+            <div class="stock-helper-links">
+              <a class="btn-secondary btn-sm" id="btn-panasonic-v37-portal" href="${PANASONIC_S5M2_FW_URL}" target="_blank" rel="noopener noreferrer">
+                <span>松下官网下载 V3.7 ↗</span>
+              </a>
+              ${(!stockReady && state.stockV37CacheMeta) ? `
+                <button class="btn-secondary btn-sm" id="btn-stock-v37-load-cache" type="button" ${state.stockV37Checking ? 'disabled' : ''}>
+                  <span>从本机缓存载入 (${esc(state.stockV37CacheMeta.filename.split(' ')[0])})</span>
+                </button>
+              ` : ''}
+              ${(stockReady && !state.stockV37CacheMeta) ? `
+                <button class="btn-ghost" id="btn-stock-v37-save-cache" type="button" ${state.stockV37CacheBusy ? 'disabled' : ''} style="height:28px;padding:0 10px;">
+                  ${state.stockV37CacheBusy ? '正在缓存…' : '缓存到本机浏览器（下次免重拖）'}
+                </button>
+              ` : ''}
+              ${state.stockV37CacheMeta ? `
+                <button class="btn-ghost" id="btn-stock-v37-clear-cache" type="button" ${state.stockV37CacheBusy ? 'disabled' : ''} style="height:28px;padding:0 10px;">
+                  清除本机缓存
+                </button>
+              ` : ''}
+            </div>
+          </div>
+          <div class="stock-drop-compact ${stockReady ? 'is-ready' : (state.stockV37Error ? 'is-error' : '')}" id="stock-v37-drop">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:600;font-size:var(--text-body);">
+                ${stockReady
+                  ? `已锁定官方 V3.7：${esc(state.stockV37Filename)}`
+                  : '拖入松下官网下载的 S5m2_V37.zip 或 S5m2_V37.bin（179,207,168 B）'}
+              </div>
+              <div class="mono muted" style="font-size:var(--text-meta);margin-top:2px;">
+                ${state.stockV37Error
+                  ? `<span class="tone-danger">${esc(state.stockV37Error)}</span>`
+                  : (stockReady
+                    ? `SHA-256=${S5M2_V37_STOCK_SHA256.slice(0, 16)}… · 01_loader1=stock-v37 · 05_program 冻结${state.stockV37CacheMeta ? ' · 已本机缓存' : ''}`
+                    : `自动内存中解压 .zip 并校验 SHA-256 == ${S5M2_V37_STOCK_SHA256.slice(0, 16)}…，非 V3.7 自动拦截`)}
+              </div>
+            </div>
+            <div class="stock-drop-actions">
+              <label class="btn-secondary btn-sm" style="cursor:pointer;">
+                <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+                <span>${stockReady ? '更换文件' : '选择 V3.7 .zip / .bin'}</span>
+                <input type="file" id="input-stock-v37" accept=".zip,.ZIP,.bin,.BIN,.upd,.UPD" hidden>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step C: Build & verify S5M2_V38.BIN -->
+        <div class="patch-step-block">
+          <div class="patch-step-head">
+            <span class="patch-step-title">C. 原地构建并复核 S5M2_V38.BIN（含 LZ4 / AES-5 双回环与引导链门禁）</span>
+            <span class="mono muted" style="font-size:var(--text-meta);">
+              ${l1Manifest ? `sd_loader ${l1Manifest.loader_size} B · commit ${esc(l1Manifest.lumen_commit_short || 'synced')}` : '正在加载补丁清单…'}
+            </span>
+          </div>
+          <div class="usb-unlock-actions">
+            <button class="btn-primary btn-sm" id="btn-build-pure-l1" type="button" ${canBuild ? '' : 'disabled'}>
+              <svg class="ic" aria-hidden="true"><use href="#ic-bolt"/></svg>
+              <span>${state.patchBuildBusy ? '正在本地构建与校验…' : '原地生成 S5M2_V38.BIN（约 3 秒）'}</span>
+            </button>
+            ${built ? `
+              <button class="btn-secondary btn-sm" id="btn-dl-built-l1" type="button">
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                <span>下载 S5M2_V38.BIN</span>
+              </button>
+              ${inWizard ? `
+                <button class="btn-primary btn-sm" id="btn-wiz-built-next" type="button">
+                  <span>前往第 4 步：写入 SD 卡 →</span>
+                </button>
+              ` : `
+                <button class="btn-secondary btn-sm" id="btn-flash-built-l1" type="button">
+                  <span>${isWifiMode() ? '经 Wi-Fi 推送到相机' : '写入 SD 卡根目录并回读'}</span>
+                </button>
+              `}
+            ` : ''}
+          </div>
+
+          ${(state.patchBuildBusy || state.patchBuildProgress) ? `
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div class="progress-track"><div class="progress-fill" id="patch-prog-fill" style="width:${state.patchBuildProgress?.pct || 0}%;"></div></div>
+              <div class="cal-prog-meta">
+                <span class="mono" id="patch-prog-text">[${state.patchBuildProgress?.pct || 0}%] ${esc(state.patchBuildProgress?.msg || '')}</span>
+              </div>
+            </div>
+          ` : ''}
+
+          ${state.patchBuildError ? `<div class="banner-strip is-danger" style="margin:0;"><span>${esc(state.patchBuildError)}</span></div>` : ''}
+
+          ${built ? `
+            <div class="banner-strip is-ok" style="margin:0;">
+              <div class="banner-left">
+                <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-shield"/></svg>
+                <span>
+                  <strong>S5M2_V38.BIN 已生成并全部通过门禁</strong>（耗时 ${esc(built.elapsedSec)}s）：
+                  <span class="mono">CRC32=0x${esc(built.crc32)}</span> ·
+                  <span class="mono">#6 余量 +${(built.packed06Margin / 1048576).toFixed(2)} MiB</span> ·
+                  <span class="mono">01_loader1=stock-v37</span> ·
+                  <span class="mono">05_program 0 字节改动</span> ·
+                  <span class="mono">eep_fix=+0x1801A=1</span>
+                </span>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function bindPureL1PatcherEvents(root) {
+  root.querySelectorAll('[data-key-mode]').forEach(btn => btn.addEventListener('click', () => {
+    state.patchKeyMode = btn.dataset.keyMode;
+    if (!state.patchKeyBytes) state.patchKeyLogs = [];
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  root.querySelector('#btn-stock-v37-load-cache')?.addEventListener('click', loadStockV37FromLocalCache);
+  root.querySelector('#btn-stock-v37-save-cache')?.addEventListener('click', saveStockV37ToLocalCache);
+  root.querySelector('#btn-stock-v37-clear-cache')?.addEventListener('click', clearStockV37LocalCache);
+  root.querySelector('#btn-key-clear')?.addEventListener('click', clearPatchKeyFromMemory);
+  root.querySelector('#btn-key-webusb')?.addEventListener('click', extractPatchKeyViaWebUsb);
+  root.querySelector('#btn-key-apply')?.addEventListener('click', () => {
+    const val = root.querySelector('#input-key-hex')?.value || '';
+    loadPatchKeyFromManualText(val, 'manual-hex');
+  });
+  root.querySelector('#input-key-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) await loadPatchKeyFromManualText(await f.text(), 'manual-file');
+  });
+  root.querySelector('#input-stock-v37')?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) loadStockV37FirmwareFile(f);
+  });
+  const sdz = root.querySelector('#stock-v37-drop');
+  if (sdz) {
+    sdz.addEventListener('dragover', (e) => { e.preventDefault(); sdz.classList.add('is-dragover'); });
+    sdz.addEventListener('dragleave', () => sdz.classList.remove('is-dragover'));
+    sdz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      sdz.classList.remove('is-dragover');
+      const f = e.dataTransfer?.files?.[0];
+      if (f) loadStockV37FirmwareFile(f);
+    });
+  }
+  root.querySelector('#btn-build-pure-l1')?.addEventListener('click', runInBrowserPureL1Patch);
+  root.querySelector('#btn-dl-built-l1')?.addEventListener('click', () => {
+    if (state.patchBuildResult?.bytes) {
+      downloadBytes(state.patchBuildResult.bytes, 'S5M2_V38.BIN');
+      showToast('已下载本地生成的纯 L1 固件 S5M2_V38.BIN');
+    }
+  });
+  root.querySelector('#btn-flash-built-l1')?.addEventListener('click', () => writeSelectedFirmware({ forceLocal: true }));
+  root.querySelector('#btn-wiz-built-next')?.addEventListener('click', () => setWizardStep(3));
+}
+
+function renderLocalFwImportHtml() {
+  return `
+    <div class="dropzone" id="fw-drop">
+      <svg class="ic muted" style="width:28px;height:28px;" aria-hidden="true"><use href="#ic-upload"/></svg>
+      <h3>拖入本地基座固件 .BIN 或官方盲刷卡 MC8223.upd</h3>
+      <p>公开网页按合规红线不托管松下 .BIN 整包。拖入本地由 <span class="mono">mods/build.py</span> 生成的固件后，浏览器在本地完整校验 <span class="mono">UPD\\0</span> 头、58 项分区表、<span class="mono">01_loader1</span> SHA-256、引导分区为空与全量 CRC32。</p>
+      <div class="drop-actions">
+        <label class="btn-primary btn-sm" style="cursor:pointer;">
+          选取本地 .BIN / .upd 文件
+          <input type="file" id="fw-input" accept=".bin,.upd,.BIN,.UPD,.dat,.DAT" hidden>
+        </label>
+      </div>
+    </div>
+    <details class="fw-build-hint">
+      <summary>
+        <span>还没有本地全功能 V3.80 基座 .BIN？查看本机安全构建命令（含 boot_guard 与救砖门禁）</span>
+        <span class="mono">mods/build.py</span>
+      </summary>
+      <div class="fw-build-hint-body">
+        <div>在本地 Lumen 仓库放置官方 V3.7 固件后，运行以下命令生成包含全功能底座与 <span class="mono">eep_fix=1</span> 的可刷入固件，再拖入上方检验：</div>
+        <div class="driver-cmd-row">
+          <code>python3 mods/build.py --features all --real-hardware --recovery-guard --out S5M2_V38.BIN</code>
+          <button class="btn-secondary btn-sm" id="btn-copy-fw-cmd" type="button">复制</button>
+        </div>
+      </div>
+    </details>
+    ${state.localFwParsed ? `
+      <div class="panel-card">
+        <div class="panel-card-head">
+          <h3>本地固件门禁解析结果</h3>
+          <span class="status-dot-tag ${state.localFwParsed.valid && state.localFwParsed.versionOk && state.localFwParsed.bootChainOk ? 'is-ok' : 'is-danger'}">
+            ${state.localFwParsed.valid && state.localFwParsed.versionOk && state.localFwParsed.bootChainOk ? '全部门禁通过' : '拦截'}
+          </span>
+        </div>
+        <div class="panel-card-body">
+          ${state.localFwParsed.error ? `<p class="tone-danger" style="margin:0;">${esc(state.localFwParsed.error)}</p>` : `
+            <div class="sd-core-grid">
+              <div class="kv-pair"><span class="kv-k">文件</span><span class="kv-v mono">${esc(state.localFwParsed.filename)}</span></div>
+              <div class="kv-pair"><span class="kv-k">机型 / 版本</span><span class="kv-v mono">${esc(state.localFwParsed.modelId)} · ${esc(state.localFwParsed.fwVersion)}</span></div>
+              <div class="kv-pair"><span class="kv-k">01_loader1 核验</span><span class="kv-v ${state.localFwParsed.loader1Ok ? 'tone-ok' : 'tone-danger'}">${esc(state.localFwParsed.loader1Stub)}</span></div>
+              <div class="kv-pair"><span class="kv-k">分区表 / CRC32</span><span class="kv-v mono">${state.localFwParsed.partCount} 项 · 0x${esc(state.localFwParsed.calcCrc32)}</span></div>
+            </div>
+          `}
+        </div>
+      </div>
+    ` : ''}
+  `;
+}
+
+function bindLocalFwImportEvents(root) {
+  root.querySelector('#btn-copy-fw-cmd')?.addEventListener('click', async () => {
+    const cmd = 'python3 mods/build.py --features all --real-hardware --recovery-guard --out S5M2_V38.BIN';
+    try { await navigator.clipboard.writeText(cmd); showToast('已复制基座固件构建命令'); } catch { showToast(cmd); }
+  });
+  const onFile = async (f) => {
+    if (!f) return;
+    const buf = new Uint8Array(await f.arrayBuffer());
+    state.localFwBytes = buf;
+    state.localFwParsed = parseUpd(buf, f.name);
+    state.fwSourceMode = 'local';
+    state.shouldAnimateStage = false;
+    renderApp();
+  };
+  root.querySelector('#fw-input')?.addEventListener('change', (e) => onFile(e.target.files?.[0]));
+  const dz = root.querySelector('#fw-drop');
+  if (dz) {
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('is-dragover'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('is-dragover'));
+    dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('is-dragover'); onFile(e.dataTransfer?.files?.[0]); });
+  }
+}
+
+function renderUsbSigUnlockHtml({ inWizard = false, showDriverSection = true } = {}) {
   const caps = getBrowserCapabilities();
-  const isRealTarget = state.device.channel === 'real-sd' || state.device.channel === 'real-wifi';
   const uRes = state.usbUnlockResult;
   const usbBadgeCls = state.usbUnlockBusy ? 'is-info'
     : uRes?.ok ? (uRes.unlocked ? 'is-ok' : 'is-warn')
@@ -3425,18 +4286,575 @@ function renderFirmwareStage(container, animCls) {
     : uRes?.error ? '操作中止'
     : (caps.webUsb ? 'macOS / Win Chrome 就绪' : '需 Chrome / Edge');
 
-  const romFiles = getAllRomBackupFiles();
-  const calBackedUp = Boolean(state.safety.calibrationBackup?.completed);
-  const hasResumeCache = Array.from(state.calResumeMap.values()).some(v => (v?.doneHalfwords || 0) > 0);
-  const completedCachedRegions = CALIBRATION_WINDOWS.filter(w => {
-    const c = state.calResumeMap.get(w.id);
-    return c && c.doneHalfwords === w.halfwords;
-  }).length;
-  const selCalBytes = CALIBRATION_WINDOWS.filter(w => state.calSelectedRegions.has(w.id)).reduce((s, w) => s + w.bytes, 0);
-  const selCalMins = Math.max(1, Math.round((selCalBytes / 900) / 60));
+  return `
+    <section class="usb-unlock-card ${inWizard ? 'is-embedded' : ''}" id="usb-unlock-card" aria-label="USB 服务模式双基线跳签">
+      <div class="usb-unlock-head">
+        <div class="usb-unlock-head-left">
+          <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-key"/></svg>
+          <div>
+            <strong style="font-size:var(--text-sub);">USB 服务模式双基线跳签（WebUSB 04DA:2370）</strong>
+            <div class="muted" style="font-size:var(--text-meta);">Vendor Class 直连（macOS / Windows / Linux Chrome & Edge），1:1 复刻 <span class="mono">s5m2_sig_unlock.py</span> 严格无重试双基线护栏</div>
+          </div>
+        </div>
+        <span class="status-dot-tag ${usbBadgeCls}">${esc(usbBadgeTxt)}</span>
+      </div>
+      <div class="usb-unlock-body">
+        <ol class="usb-steps-ol">
+          <li>确认已将 <span class="mono">S5M2_V38.BIN</span>（含 <span class="mono">eep_fix=1</span>）写入机身格式化 SD 卡根目录并完成 CRC32 校验，<strong>单插进相机卡槽 1</strong>（卡槽 2 留空，电量 ≥ 80%）。</li>
+          <li>相机拔线关机 → 按住 <strong>[Playback] + [AF-ON]</strong> 开机约 2 秒松手 → 用 USB-C 数据线直连电脑（枚举为 <span class="mono">04DA:2370</span>）。</li>
+          <li>先点「只读检测双基线」核对 <span class="mono">0x40F88801A</span> 与 V3.7 代码位 <span class="mono">0x41D1EE8B4 (b.eq)</span>，再点「执行跳签 (写 0x0001)」。</li>
+          <li><strong>【最关键】跳签通过后不要关机！</strong> 直接拔掉 USB 线，在相机上按 <strong>MENU → 设置 → 固件版本 → 固件更新</strong>，确认升级至 <strong>3.8</strong> 并等待自动重启。</li>
+        </ol>
+        <div class="usb-unlock-actions">
+          <button class="btn-secondary btn-sm" id="usb-sig-check" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>
+            <svg class="ic" aria-hidden="true"><use href="#ic-shield"/></svg>
+            <span>只读检测双基线</span>
+          </button>
+          <button class="btn-primary btn-sm" id="usb-sig-unlock" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>
+            <svg class="ic" aria-hidden="true"><use href="#ic-key"/></svg>
+            <span>执行跳签 (写 0x0001)</span>
+          </button>
+          <button class="btn-ghost" id="usb-sig-restore" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>易失恢复 (0x0000)</button>
+          <button class="btn-ghost" id="usb-sig-selftest" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>离线协议自检</button>
+        </div>
+        ${state.usbUnlockLogs.length ? `<pre class="usb-unlock-log" id="usb-unlock-log">${esc(state.usbUnlockLogs.join('\n'))}</pre>` : ''}
+
+        ${showDriverSection ? renderOsDriverSectionHtml(caps) : `
+          <details class="fw-build-hint" style="margin:4px 0 0;">
+            <summary>
+              <span>电脑连不上 04DA:2370？展开 Windows WinUSB / macOS / Linux 驱动配置</span>
+              <span class="mono">${caps.platform.toUpperCase()}</span>
+            </summary>
+            <div class="fw-build-hint-body">
+              ${renderOsDriverSectionHtml(caps)}
+            </div>
+          </details>
+        `}
+      </div>
+    </section>
+  `;
+}
+
+function bindUsbSigUnlockEvents(root) {
+  root.querySelector('#usb-sig-check')?.addEventListener('click', () => runFirmwareUsbUnlock('check'));
+  root.querySelector('#usb-sig-unlock')?.addEventListener('click', () => runFirmwareUsbUnlock('unlock'));
+  root.querySelector('#usb-sig-restore')?.addEventListener('click', () => runFirmwareUsbUnlock('restore'));
+  root.querySelector('#usb-sig-selftest')?.addEventListener('click', runFirmwareUsbSelftest);
+  bindOsDriverSectionEvents(root);
+}
+
+// ---- Stage View 0: Clean-Body (Stock DC-S5M2) 6-Step Guided Setup Wizard ----
+function renderStartStage(container, animCls) {
+  const prog = getWizardProgress();
+  const stepIdx = state.wizard.activeStep;
+  const curStep = prog.steps[stepIdx] || prog.steps[0];
+  const caps = getBrowserCapabilities();
+  const isRealSd = state.device.channel === 'real-sd' && Boolean(state.realRootHandle);
+  const fw = state.localFwParsed;
+  const fwReady = Boolean(fw && fw.valid && fw.versionOk && fw.bootChainOk);
+  const sdFw = state.device.sdFirmware;
+  const sdHasValidFw = Boolean(isRealSd && sdFw?.present && sdFw.versionOk !== false && sdFw.loader1Ok !== false);
+
+  let stepBodyHtml = '';
+
+  if (stepIdx === 0) {
+    stepBodyHtml = `
+      <div class="wizard-intro-note">
+        本向导专为<strong>全新的 / 纯净原厂 DC-S5M2 机身</strong>设计：从官方 V3.7 出发，只需按顺序完成一次 V3.80 底座刷入；完成后，之后所有插件和 Core 更新都只读写 SD 卡 <span class="mono">/LUMIX/</span>，<strong>拔卡即可 100% 恢复原厂</strong>。
+      </div>
+
+      <div class="wizard-env-pills">
+        <span class="status-dot-tag ${caps.webUsb ? 'is-ok' : 'is-warn'}">WebUSB：${caps.webUsb ? '已支持 (Chrome / Edge)' : '需换用桌面端 Chrome / Edge'}</span>
+        <span class="status-dot-tag ${caps.fsAccess ? 'is-ok' : 'is-muted'}">SD 卡直写：${caps.fsAccess ? '已支持' : '将使用离线 ZIP / 下载模式'}</span>
+        <span class="status-dot-tag is-info">当前系统：${caps.platform === 'macos' ? 'macOS (免驱)' : caps.platform === 'windows' ? 'Windows (需配置一次 WinUSB)' : caps.platform === 'linux' ? 'Linux (需 udev 规则)' : '桌面端'}</span>
+      </div>
+
+      <div class="wizard-checklist">
+        <label class="wizard-check-row ${state.wizard.prepV37Checked ? 'is-checked' : ''}">
+          <input type="checkbox" id="wiz-chk-v37" ${state.wizard.prepV37Checked ? 'checked' : ''}>
+          <div class="wizard-check-body">
+            <div class="wizard-check-title">1. 确认相机型号为 DC-S5M2，且机内固件已是官方 Ver.3.7</div>
+            <div class="wizard-check-desc">
+              在相机上进入 <strong>MENU → 设置（扳手）→ 其他 → 固件版本</strong> 确认机身固件为 <strong>3.7</strong>（<span class="mono">0x0374</span>）。若仍为 3.6 或更早版本，请先去松下官网下载官方 V3.7 按原厂常规流程升级至 3.7。
+            </div>
+            <div style="margin-top:6px;">
+              <a class="btn-secondary btn-sm" href="${PANASONIC_S5M2_FW_URL}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">前往松下官网下载 DC-S5M2 V3.7 ↗</a>
+            </div>
+          </div>
+        </label>
+
+        <label class="wizard-check-row ${state.wizard.prepGearChecked ? 'is-checked' : ''}">
+          <input type="checkbox" id="wiz-chk-gear" ${state.wizard.prepGearChecked ? 'checked' : ''}>
+          <div class="wizard-check-body">
+            <div class="wizard-check-title">2. 准备好满电电池、USB-C 数据线、SD 卡与救砖备用卡</div>
+            <div class="wizard-check-desc">
+              确认电池电量 <strong>≥ 80%</strong>；准备支持数据传输的 <strong>USB-C 数据线</strong>、一张<strong>已在相机内格式化</strong>的 SD 卡（日常使用完整插件推荐 <strong>64 GiB 及以上 exFAT SDXC</strong>）；强烈建议另备一张 FAT32 SD 卡，仅放入改名为 <span class="mono">MC8223.upd</span> 的官方 V3.7 原厂包作为救砖卡。
+            </div>
+          </div>
+        </label>
+
+        <label class="wizard-check-row ${state.wizard.prepRiskChecked ? 'is-checked' : ''}">
+          <input type="checkbox" id="wiz-chk-risk" ${state.wizard.prepRiskChecked ? 'checked' : ''}>
+          <div class="wizard-check-body">
+            <div class="wizard-check-title">3. 已知悉刷机风险与防砖底线</div>
+            <div class="wizard-check-desc">
+              刷写第三方固件与改写内存存在真实变砖与失保风险，操作后果由使用者自行承担；本向导严格保持原厂 <span class="mono">01_loader1</span> 引导链、强制 CRC32 回读并在第 2 步优先引导备份一机一密的出厂校准数据。
+            </div>
+          </div>
+        </label>
+      </div>
+
+      <div class="panel-card" style="margin:0;">
+        <div class="panel-card-body">
+          ${renderOsDriverSectionHtml(caps)}
+        </div>
+      </div>
+    `;
+  } else if (stepIdx === 1) {
+    stepBodyHtml = `
+      <div class="wizard-intro-note">
+        每台相机的坏点（<span class="mono">KIZU</span>）、串扰（<span class="mono">XTK</span>）与出厂校准（<span class="mono">ADJUST / FIX</span>）都是<strong>一机一密、不可再生</strong>的数据。只需在首次刷机前备份一次并离线存好，以后就无需重复备份。
+      </div>
+
+      ${renderCalibrationSectionHtml({ inWizard: true })}
+
+      <div class="fw-meta-note">
+        <strong>顺手备好救砖卡（强烈推荐）：</strong>将松下官网下载的官方 <span class="mono">S5m2_V37.bin</span> 重命名为 <span class="mono">MC8223.upd</span>，单独拷入一张空的 <strong>FAT32</strong> SD 卡根目录。任何时候都可通过原厂盲刷把机身完整还原回官方 V3.7。
+      </div>
+
+      <label class="wizard-check-row is-compact ${state.wizard.backupSkipped ? 'is-checked' : ''}">
+        <input type="checkbox" id="wiz-chk-skip-cal" ${state.wizard.backupSkipped ? 'checked' : ''}>
+        <div class="wizard-check-body">
+          <div class="wizard-check-title">我已通过其他方式离线备份过校准数据，或自愿跳过此步</div>
+          <div class="wizard-check-desc">如已完成上方导出备份 ZIP，系统会自动勾选本步骤，无需勾选跳过。</div>
+        </div>
+      </label>
+    `;
+  } else if (stepIdx === 2) {
+    stepBodyHtml = `
+      <div class="wizard-intro-note">
+        纯净机身需要刷入一次 <strong>V3.80 底座固件（<span class="mono">S5M2_V38.BIN</span>）</strong> 来植入极简 L1 热加载器（<span class="mono">sd_loader</span>）并持久化 <span class="mono">eep_fix=1</span>。新手推荐直接用下方<strong>浏览器 3 秒原地构建纯 L1 底座</strong>，零命令行即可完成。
+      </div>
+
+      <div class="wizard-mode-bar">
+        <span class="muted" style="font-size:var(--text-meta);font-weight:600;">选择底座固件来源：</span>
+        <div class="segmented" role="tablist" aria-label="底座固件获取方式">
+          <button class="seg-btn ${state.wizardFwMode === 'patch-v37' ? 'is-active' : ''}" data-wiz-fwmode="patch-v37" type="button">浏览器生成纯 L1 底座 (推荐)</button>
+          <button class="seg-btn ${state.wizardFwMode === 'local' ? 'is-active' : ''}" data-wiz-fwmode="local" type="button">导入本机编译的全功能 .BIN</button>
+        </div>
+      </div>
+
+      ${state.wizardFwMode === 'patch-v37' ? renderPureL1PatcherHtml({ inWizard: true }) : renderLocalFwImportHtml()}
+    `;
+  } else if (stepIdx === 3) {
+    stepBodyHtml = `
+      <div class="wizard-intro-note">
+        <strong>请务必先将 <span class="mono">S5M2_V38.BIN</span> 写入 SD 卡根目录并完成 CRC32 校验，再进入第 5 步执行 USB 跳签！</strong> 因为跳签状态在内存中断电即失效，提前把卡准备好，跳签完拔掉 USB 就能直接进机身菜单点升级。
+      </div>
+
+      ${!fwReady && !sdHasValidFw ? `
+        <div class="banner-strip is-warn" style="margin:0;">
+          <div class="banner-left">
+            <svg class="ic tone-warn" aria-hidden="true"><use href="#ic-alert"/></svg>
+            <span>尚未在浏览器中生成或导入 <span class="mono">S5M2_V38.BIN</span>。请返回第 3 步生成，或如已手动拷入 SD 卡可在下方勾选确认。</span>
+          </div>
+          <button class="btn-secondary btn-sm" id="wiz-back-to-build" type="button">返回第 3 步</button>
+        </div>
+      ` : ''}
+
+      <div class="wizard-split-grid">
+        <!-- Channel A: Direct Browser SD Write + CRC32 Readback -->
+        <div class="panel-card" style="margin:0;">
+          <div class="panel-card-head">
+            <h3>方式 A：浏览器直写 SD 卡并校验（推荐）</h3>
+            <span class="status-dot-tag ${sdHasValidFw ? 'is-ok' : (isRealSd ? 'is-info' : 'is-muted')}">
+              ${sdHasValidFw ? `卡上已有 /${esc(sdFw.filename)}` : (isRealSd ? `已挂载 ${esc(state.realRootHandle.name)}` : '尚未挂载 SD 卡')}
+            </span>
+          </div>
+          <div class="panel-card-body" style="display:flex;flex-direction:column;gap:12px;">
+            <p class="muted" style="margin:0;font-size:var(--text-meta);line-height:1.55;">
+              把已在相机内格式化的 SD 卡插上读卡器。Chrome / Edge 支持 4 MiB 流式写入根目录并强制逐字节回读 <span class="mono">CRC32</span>，防止安装器静默拒绝。
+            </p>
+            <div class="usb-unlock-actions">
+              <button class="${isRealSd ? 'btn-secondary' : 'btn-primary'} btn-sm" id="wiz-mount-sd-fw" type="button">
+                <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+                <span>${isRealSd ? `更换 SD 卡目录 (${esc(state.realRootHandle.name)})` : '选择并挂载真实 SD 卡目录'}</span>
+              </button>
+              ${isRealSd && fwReady ? `
+                <button class="btn-primary btn-sm" id="wiz-write-fw-sd" type="button">
+                  <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+                  <span>写入 /${esc(fw.filename)} 并回读校验</span>
+                </button>
+              ` : ''}
+              ${sdHasValidFw ? `
+                <button class="btn-secondary btn-sm" id="wiz-verify-sd-fw" type="button">全量校验卡上 CRC32</button>
+              ` : ''}
+            </div>
+            ${sdHasValidFw ? `
+              <div class="banner-strip is-ok" style="margin:0;">
+                <div class="banner-left">
+                  <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-check"/></svg>
+                  <span>已检测到真实 SD 卡根目录 <strong class="mono">/${esc(sdFw.filename)}</strong> (${esc(sdFw.fwVersion)} · ${esc(sdFw.loader1Stub || 'stock-v37')})，可直接进入第 5 步！</span>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+
+        <!-- Channel B: Download & Manual Copy -->
+        <div class="panel-card" style="margin:0;">
+          <div class="panel-card-head">
+            <h3>方式 B：下载文件手动拷贝到 SD 卡</h3>
+            <span class="status-dot-tag is-muted">全浏览器通用</span>
+          </div>
+          <div class="panel-card-body" style="display:flex;flex-direction:column;gap:12px;">
+            <ol class="usb-steps-ol" style="margin:0;">
+              <li>确认 SD 卡已先在<strong>相机机身内格式化</strong>。</li>
+              <li>将 <span class="mono">S5M2_V38.BIN</span> 直接放在 SD 卡<strong>根目录</strong>，保持 8.3 大写文件名。</li>
+              <li>macOS 手动拷卡请用终端清理根目录 <span class="mono">._*</span> 隐藏文件（或用左侧方式 A 自动规避）。</li>
+              <li>安全弹出读卡器，准备<strong>单插进相机卡槽 1</strong>。</li>
+            </ol>
+            <div class="usb-unlock-actions">
+              <button class="btn-secondary btn-sm" id="wiz-dl-fw-btn" type="button" ${state.localFwBytes ? '' : 'disabled'}>
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                <span>下载 ${fw ? esc(fw.filename) : 'S5M2_V38.BIN'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <label class="wizard-check-row is-compact ${state.wizard.firmwareCopiedManual ? 'is-checked' : ''}">
+        <input type="checkbox" id="wiz-chk-fw-copied" ${state.wizard.firmwareCopiedManual ? 'checked' : ''}>
+        <div class="wizard-check-body">
+          <div class="wizard-check-title">我已确认 S5M2_V38.BIN 已在机身格式化 SD 卡根目录并准备插入卡槽 1</div>
+          <div class="wizard-check-desc">使用上方方式 A 直写成功后会自动完成本步骤；手动拷贝后请勾选此处。</div>
+        </div>
+      </label>
+    `;
+  } else if (stepIdx === 4) {
+    stepBodyHtml = `
+      <div class="banner-strip is-warn" style="margin:0;">
+        <div class="banner-left">
+          <svg class="ic tone-warn" aria-hidden="true"><use href="#ic-alert"/></svg>
+          <span><strong>关键动作提醒：</strong>点击跳签成功写入 <span class="mono">0x0001</span> 后，<strong>切勿关闭相机电源！</strong>直接拔掉 USB 线，立刻在相机上进菜单执行「固件更新」；刷完 <span class="mono">S5M2_V38.BIN</span> 会自动持久化解锁态。</span>
+        </div>
+      </div>
+
+      ${renderUsbSigUnlockHtml({ inWizard: true, showDriverSection: false })}
+
+      <div class="panel-card" style="margin:0;">
+        <div class="panel-card-head">
+          <h3>机内点击更新与完成确认</h3>
+          <span class="status-dot-tag ${state.wizard.cameraFlashedV38 ? 'is-ok' : 'is-muted'}">${state.wizard.cameraFlashedV38 ? '已升至 V3.80' : '等待机内更新'}</span>
+        </div>
+        <div class="panel-card-body" style="display:flex;flex-direction:column;gap:12px;">
+          <ol class="usb-steps-ol" style="margin:0;">
+            <li>拔掉 USB 线（保持开机状态），按下相机 <strong>MENU/SET → 设置（扳手）→ 其他 → 固件版本 → 固件更新</strong>。</li>
+            <li>屏幕会显示由当前版本升级至 <strong>3.8</strong>（若提示「未找到更新文件」，检查卡是否在卡槽 1、文件名是否为根目录 <span class="mono">S5M2_V38.BIN</span>、是否残留 <span class="mono">._*</span>）。</li>
+            <li>确认开始更新，<strong>静候约 2–3 分钟直至相机自动重启回到取景画面</strong>，切勿中途触碰电池或拔卡。</li>
+          </ol>
+          <label class="wizard-check-row is-compact ${state.wizard.cameraFlashedV38 ? 'is-checked' : ''}">
+            <input type="checkbox" id="wiz-chk-flashed" ${state.wizard.cameraFlashedV38 ? 'checked' : ''}>
+            <div class="wizard-check-body">
+              <div class="wizard-check-title">相机已完成刷写并重启，机身「固件版本」已显示 3.8</div>
+              <div class="wizard-check-desc">勾选后即可进入最后一步：把 Lumen 运行时和精选插件部署到 SD 卡！</div>
+            </div>
+          </label>
+        </div>
+      </div>
+    `;
+  } else {
+    stepBodyHtml = `
+      <div class="banner-strip is-ok" style="margin:0;">
+        <div class="banner-left">
+          <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-shield"/></svg>
+          <span><strong>机身 NAND 底座已就绪（只需刷这一次）！</strong> 接下来只需将 <span class="mono">/LUMIX/LUMEN.LMD</span> 与插件部署到 SD 卡，插卡开机即可享用 Lumen，拔卡立即恢复纯原厂。</span>
+        </div>
+      </div>
+
+      ${isRealSd && sdFw?.present ? `
+        <div class="banner-strip is-warn" style="margin:0;">
+          <div class="banner-left">
+            <svg class="ic tone-warn" aria-hidden="true"><use href="#ic-card"/></svg>
+            <span>当前挂载的 SD 卡根目录仍留有刷机文件 <strong class="mono">/${esc(sdFw.filename)}</strong>，刷完后建议清理以保持根目录整洁。</span>
+          </div>
+          <button class="btn-secondary btn-sm" id="wiz-clean-root-fw" type="button">一键清理 /${esc(sdFw.filename)}</button>
+        </div>
+      ` : ''}
+
+      <!-- Deploy Runtime & Starter Plugins to SD -->
+      <section class="blank-init-card" aria-label="一键部署 SD 运行时与精选插件">
+        <div class="blank-init-head">
+          <div>
+            <h3>1. 一键部署 /LUMIX/ 运行时与精选插件套装</h3>
+            <p>
+              ${isRealSd
+                ? `当前已挂载真实 SD 卡 <strong class="mono">${esc(state.realRootHandle.name)}</strong>：点击下方任意套装即直接写入 <span class="mono">LUMEN.LMD</span>、<span class="mono">WIFISRV.ELF</span> 与排序好的 <span class="mono">LIST.TXT</span>。`
+                : '请先挂载 SD 卡目录直接写入，或点击右侧按钮导出离线 <span class="mono">LUMIX-SD.zip</span> 手动解压到 SD 卡根目录。'}
+              <br><span class="muted">提示：完整插件与视频功能建议使用 <strong>64 GiB 及以上 exFAT SDXC 卡</strong>（S5M2 拒认 4 GiB exFAT）。</span>
+            </p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="${isRealSd ? 'btn-secondary' : 'btn-primary'} btn-sm" id="wiz-mount-sd-deploy" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+              <span>${isRealSd ? `切换 SD 卡 (${esc(state.realRootHandle.name)})` : '挂载真实 SD 卡目录'}</span>
+            </button>
+            <button class="btn-secondary btn-sm" id="wiz-export-sd-zip" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+              <span>导出离线 LUMIX-SD.zip</span>
+            </button>
+          </div>
+        </div>
+        <div class="blank-init-grid">
+          ${Object.entries(BLANK_SD_PRESETS).map(([key, pr]) => `
+            <button class="blank-preset-btn" data-wiz-preset="${key}" type="button">
+              <span class="blank-preset-title">
+                <span>${esc(pr.title)}</span>
+                <span class="mono muted">${pr.ids.length ? `${pr.ids.length} 枚插件` : '仅底座'}</span>
+              </span>
+              <span class="blank-preset-desc">${esc(pr.desc)}</span>
+            </button>
+          `).join('')}
+        </div>
+      </section>
+
+      <!-- First Cold Boot & Bind In-Camera Lumen Menu -->
+      <div class="panel-card" style="margin:0;">
+        <div class="panel-card-head">
+          <h3>2. 插卡开机并在机内呼出 Lumen 菜单</h3>
+          <span class="status-dot-tag is-info">不侵入原厂主菜单</span>
+        </div>
+        <div class="panel-card-body">
+          <div class="wizard-callouts">
+            <div class="wizard-callout">
+              <strong>插卡冷启动</strong>
+              <p>将 SD 卡插入相机开机（优先读取<strong>卡槽 1</strong>，卡槽 1 无 <span class="mono">LUMEN.LMD</span> 自动回退卡槽 2）。</p>
+            </div>
+            <div class="wizard-callout">
+              <strong>绑定 Fn 键或我的菜单</strong>
+              <p>取景器界面<strong>长按任意 Fn 键</strong>绑定 <strong>Lumen</strong>，或进入 <strong>我的菜单 → 我的菜单设置 → 添加 → Lumen</strong>，按一下即可呼出四分类触控菜单。</p>
+            </div>
+            <div class="wizard-callout">
+              <strong>双保险退路随时可用</strong>
+              <p>开机时按住 <strong>Playback（回放键）</strong> 可物理熔断跳过加载；拔掉 SD 卡立即恢复纯原厂；<span class="mono">MC8223.upd</span> 救砖卡随时还原 NAND。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wizard-finish-actions">
+        <button class="btn-primary" id="wiz-finish-market" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#ic-grid"/></svg>
+          <span>完成装机，探索全部 24 枚插件 →</span>
+        </button>
+        <button class="btn-secondary" id="wiz-finish-preview" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#ic-camera"/></svg>
+          <span>打开 3:2 机内交互预览</span>
+        </button>
+        <button class="btn-secondary" id="wiz-finish-sd" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+          <span>管理 SD 卡与 LIST.TXT</span>
+        </button>
+      </div>
+    `;
+  }
 
   container.innerHTML = `
     <div class="${animCls}">
+      <!-- Clean-Body Hero Header -->
+      <section class="wizard-hero" aria-label="纯净机身装机向导概览">
+        <div class="wizard-hero-left">
+          <div class="wizard-eyebrow">
+            <svg class="ic" aria-hidden="true"><use href="#ic-compass"/></svg>
+            <span>纯净原厂 DC-S5M2（官方 V3.7）从零开始</span>
+          </div>
+          <h2 class="wizard-hero-title">纯净机身 6 步装机向导</h2>
+          <p class="wizard-hero-desc">从备份出厂校准、浏览器生成 V3.80 底座、写卡校验、USB 跳签刷机到部署插件与机内绑定 Fn 菜单，一步步带你安全上手。</p>
+        </div>
+        <div class="wizard-hero-right">
+          <div class="wizard-progress-pill">
+            <span class="mono" style="font-weight:700;">${prog.completedCount} / ${prog.totalSteps} 步已完成</span>
+            <div class="wizard-progress-bar"><div class="wizard-progress-fill" style="width:${Math.round((prog.completedCount / prog.totalSteps) * 100)}%;"></div></div>
+          </div>
+          <button class="btn-secondary btn-sm insp-close-mobile" id="wiz-open-insp-mobile" type="button">查看装机总览</button>
+        </div>
+      </section>
+
+      <!-- Horizontal 6-Step Interactive Stepper -->
+      <nav class="wizard-stepper" aria-label="6 步装机步骤条">
+        ${prog.steps.map((st, idx) => `
+          <button class="wiz-step-pill ${idx === stepIdx ? 'is-active' : ''} ${st.done ? 'is-done' : ''}" data-wiz-step="${idx}" type="button" aria-current="${idx === stepIdx ? 'step' : 'false'}">
+            <span class="wiz-step-badge">${st.done ? '✓' : st.num}</span>
+            <span class="wiz-step-meta">
+              <span class="wiz-step-num">STEP ${st.num}</span>
+              <span class="wiz-step-short">${esc(st.short)}</span>
+            </span>
+          </button>
+        `).join('')}
+      </nav>
+
+      <!-- Active Step Card -->
+      <section class="wizard-card" aria-label="当前向导步骤">
+        <div class="wizard-card-head">
+          <div class="wizard-card-title-wrap">
+            <span class="wizard-step-tag mono">STEP ${curStep.num} / ${prog.totalSteps}</span>
+            <h3 class="wizard-card-title">${esc(curStep.title)}</h3>
+          </div>
+          <span class="status-dot-tag is-${curStep.tone}">${esc(curStep.statusLabel)}</span>
+        </div>
+
+        <div class="wizard-step-body">
+          ${stepBodyHtml}
+        </div>
+
+        <div class="wizard-footer">
+          <div>
+            ${stepIdx > 0 ? `
+              <button class="btn-secondary btn-sm" id="wiz-prev-btn" type="button">← 上一步：${esc(prog.steps[stepIdx - 1].short)}</button>
+            ` : `
+              <button class="btn-ghost" id="wiz-already-base-btn" type="button">我已刷好 L1 底座，跳过向导</button>
+            `}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${stepIdx < prog.totalSteps - 1 ? `
+              <button class="btn-primary btn-sm" id="wiz-next-btn" type="button">
+                下一步：${esc(prog.steps[stepIdx + 1].short)} →
+              </button>
+            ` : `
+              <button class="btn-primary btn-sm" id="wiz-complete-btn" type="button">
+                标记完成并进入插件市场 →
+              </button>
+            `}
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+
+  // Wire Stepper & Common Navigation
+  container.querySelectorAll('[data-wiz-step]').forEach(btn => btn.addEventListener('click', () => {
+    setWizardStep(Number(btn.dataset.wizStep));
+  }));
+  container.querySelector('#wiz-open-insp-mobile')?.addEventListener('click', openMobileInspector);
+  container.querySelector('#wiz-prev-btn')?.addEventListener('click', () => setWizardStep(stepIdx - 1));
+  container.querySelector('#wiz-next-btn')?.addEventListener('click', () => setWizardStep(stepIdx + 1));
+  container.querySelector('#wiz-already-base-btn')?.addEventListener('click', () => {
+    patchWizard({ alreadyHasBase: true, dismissedLanding: true });
+    navigate('market');
+  });
+  container.querySelector('#wiz-complete-btn')?.addEventListener('click', () => {
+    patchWizard({ sdRuntimeDeployed: true, completedAt: new Date().toISOString(), dismissedLanding: true });
+    showToast('纯净机身装机向导已完成！随时可从左侧「纯净机身向导」回看');
+    navigate('market');
+  });
+
+  // Wire Step-Specific Controls
+  if (stepIdx === 0) {
+    container.querySelector('#wiz-chk-v37')?.addEventListener('change', (e) => {
+      patchWizard({ prepV37Checked: e.target.checked });
+      state.shouldAnimateStage = false;
+      renderApp();
+    });
+    container.querySelector('#wiz-chk-gear')?.addEventListener('change', (e) => {
+      patchWizard({ prepGearChecked: e.target.checked });
+      state.shouldAnimateStage = false;
+      renderApp();
+    });
+    container.querySelector('#wiz-chk-risk')?.addEventListener('change', (e) => {
+      patchWizard({ prepRiskChecked: e.target.checked });
+      state.shouldAnimateStage = false;
+      renderApp();
+    });
+    bindOsDriverSectionEvents(container);
+  } else if (stepIdx === 1) {
+    bindCalibrationSectionEvents(container);
+    container.querySelector('#wiz-chk-skip-cal')?.addEventListener('change', (e) => {
+      patchWizard({ backupSkipped: e.target.checked });
+      state.shouldAnimateStage = false;
+      renderApp();
+    });
+  } else if (stepIdx === 2) {
+    container.querySelectorAll('[data-wiz-fwmode]').forEach(btn => btn.addEventListener('click', () => {
+      state.wizardFwMode = btn.dataset.wizFwmode;
+      state.fwSourceMode = btn.dataset.wizFwmode;
+      state.shouldAnimateStage = false;
+      renderStageContent();
+    }));
+    if (state.wizardFwMode === 'patch-v37') bindPureL1PatcherEvents(container);
+    else bindLocalFwImportEvents(container);
+  } else if (stepIdx === 3) {
+    container.querySelector('#wiz-back-to-build')?.addEventListener('click', () => setWizardStep(2));
+    container.querySelector('#wiz-mount-sd-fw')?.addEventListener('click', mountRealSdDirect);
+    container.querySelector('#wiz-write-fw-sd')?.addEventListener('click', () => writeSelectedFirmware({ forceLocal: true }));
+    container.querySelector('#wiz-verify-sd-fw')?.addEventListener('click', verifyCurrentSdFirmwareFull);
+    container.querySelector('#wiz-dl-fw-btn')?.addEventListener('click', () => {
+      if (state.localFwBytes) {
+        downloadBytes(state.localFwBytes, state.localFwParsed?.filename || 'S5M2_V38.BIN');
+        showToast(`已下载 ${state.localFwParsed?.filename || 'S5M2_V38.BIN'}，请拷入 SD 卡根目录`);
+      }
+    });
+    container.querySelector('#wiz-chk-fw-copied')?.addEventListener('change', (e) => {
+      patchWizard({ firmwareCopiedManual: e.target.checked });
+      state.shouldAnimateStage = false;
+      renderApp();
+    });
+  } else if (stepIdx === 4) {
+    bindUsbSigUnlockEvents(container);
+    container.querySelector('#wiz-chk-flashed')?.addEventListener('change', (e) => {
+      patchWizard({ cameraFlashedV38: e.target.checked });
+      state.shouldAnimateStage = false;
+      renderApp();
+    });
+  } else {
+    container.querySelector('#wiz-clean-root-fw')?.addEventListener('click', deleteCurrentSdRootFirmware);
+    container.querySelector('#wiz-mount-sd-deploy')?.addEventListener('click', mountRealSdDirect);
+    container.querySelector('#wiz-export-sd-zip')?.addEventListener('click', () => {
+      exportSdZipBundle(BLANK_SD_PRESETS.all_round.ids);
+    });
+    container.querySelectorAll('[data-wiz-preset]').forEach(btn => btn.addEventListener('click', async () => {
+      if (!isRealSd) {
+        const ok = await mountRealSdDirect();
+        if (!ok) return;
+      }
+      await initializeBlankSdCard(btn.dataset.wizPreset);
+    }));
+    container.querySelector('#wiz-finish-market')?.addEventListener('click', () => {
+      patchWizard({ sdRuntimeDeployed: true, completedAt: new Date().toISOString(), dismissedLanding: true });
+      navigate('market');
+    });
+    container.querySelector('#wiz-finish-preview')?.addEventListener('click', () => {
+      patchWizard({ dismissedLanding: true });
+      navigate('preview');
+    });
+    container.querySelector('#wiz-finish-sd')?.addEventListener('click', () => {
+      patchWizard({ dismissedLanding: true });
+      navigate('sd');
+    });
+  }
+}
+
+// ---- Stage View 3: Firmware Studio & WebUSB Signature Unlock (Expert Single-Page Workbench) ----
+function renderFirmwareStage(container, animCls) {
+  const cur = state.device.sdFirmware;
+  const wifiOn = isWifiMode();
+  const wifiCanStream = Boolean(state.device.wifiState?.supportsFirmwareRootBin);
+  const isRealTarget = state.device.channel === 'real-sd' || state.device.channel === 'real-wifi';
+  const uRes = state.usbUnlockResult;
+  const calBackedUp = Boolean(state.safety.calibrationBackup?.completed);
+  const fwPrepared = Boolean(state.localFwParsed?.valid && state.localFwParsed?.bootChainOk && state.localFwParsed?.versionOk);
+
+  container.innerHTML = `
+    <div class="${animCls}">
+      <!-- Guided Clean-Body Wizard Entry Strip -->
+      <div class="banner-strip is-info">
+        <div class="banner-left">
+          <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-compass"/></svg>
+          <span><strong>手持纯净原厂 DC-S5M2 首次装机？</strong>推荐使用分步式「纯净机身 6 步向导」，按顺序引导校准备份、构建、写卡、跳签与插件部署，不易漏步骤。</span>
+        </div>
+        <button class="btn-primary btn-sm" id="fw-goto-start-wiz" type="button">打开纯净机身向导 →</button>
+      </div>
+
       <!-- Risk Warning Banner -->
       <section class="risk-banner" aria-label="刷机风险与安全须知">
         <div class="risk-banner-head">
@@ -3457,12 +4875,12 @@ function renderFirmwareStage(container, animCls) {
         </ol>
       </section>
 
-      <!-- 4-Stage Flash Safety Pipeline -->
+      <!-- 4-Stage Flash Safety Pipeline (True Real-World Chronology & Clickable Scroll) -->
       <div class="pipeline-bar">
-        <div class="pipe-step ${calBackedUp ? 'is-done' : ''}"><span class="pipe-step-num">STEP 1</span><span class="pipe-step-name">备份出厂校准数据</span></div>
-        <div class="pipe-step ${uRes?.unlocked ? 'is-done' : ''}"><span class="pipe-step-num">STEP 2</span><span class="pipe-step-name">USB 双基线跳签</span></div>
-        <div class="pipe-step ${state.localFwParsed?.valid && state.localFwParsed?.bootChainOk && state.localFwParsed?.versionOk ? 'is-done' : ''}"><span class="pipe-step-num">STEP 3</span><span class="pipe-step-name">检验本地 .BIN</span></div>
-        <div class="pipe-step ${cur?.present ? 'is-done' : ''}"><span class="pipe-step-num">STEP 4</span><span class="pipe-step-name">写入并逐字节回读</span></div>
+        <button class="pipe-step ${calBackedUp ? 'is-done' : ''}" data-pipe-target="cal-backup-card" type="button"><span class="pipe-step-num">STEP 1</span><span class="pipe-step-name">备份出厂校准</span></button>
+        <button class="pipe-step ${fwPrepared ? 'is-done' : ''}" data-pipe-target="fw-prepare-section" type="button"><span class="pipe-step-num">STEP 2</span><span class="pipe-step-name">构建 / 检验 .BIN</span></button>
+        <button class="pipe-step ${cur?.present ? 'is-done' : ''}" data-pipe-target="fw-sd-root-card" type="button"><span class="pipe-step-num">STEP 3</span><span class="pipe-step-name">写入 SD 并回读</span></button>
+        <button class="pipe-step ${uRes?.unlocked ? 'is-done' : ''}" data-pipe-target="usb-unlock-card" type="button"><span class="pipe-step-num">STEP 4</span><span class="pipe-step-name">USB 跳签并升级</span></button>
       </div>
 
       ${wifiOn ? (wifiCanStream ? `
@@ -3483,219 +4901,52 @@ function renderFirmwareStage(container, animCls) {
         </div>
       `) : ''}
 
-      <!-- Step 1: Calibration Data (EEPROM) Backup Workbench -->
-      <section class="cal-card" id="cal-backup-card" aria-label="出厂校准数据备份">
-        <div class="usb-unlock-head">
-          <div class="usb-unlock-head-left">
-            <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-shield"/></svg>
-            <div>
-              <strong style="font-size:var(--text-sub);">出厂校准数据备份（EEPROM · 首次刷入前强烈建议）</strong>
-              <div class="muted" style="font-size:var(--text-meta);">支持相机原厂 <span class="mono">ROM BACKUP (DSC→SD)</span> 完整 480 KB 归档，或 WebUSB <span class="mono">04DA:2370</span> 严格只读 <span class="mono">0x75</span> 免拔卡备份</div>
-            </div>
-          </div>
-          <span class="status-dot-tag ${calBackedUp ? 'is-ok' : 'is-warn'}">
-            ${calBackedUp ? `已备份 (${esc((state.safety.calibrationBackup.areas || []).join('/') || 'EEPROM')})` : '尚未备份'}
-          </span>
-        </div>
+      <!-- STEP 1: Calibration Data Backup -->
+      ${renderCalibrationSectionHtml({ inWizard: false })}
 
-        <div class="cal-status-bar">
-          <div class="cal-status-items">
-            <span>本地校准备份：<strong>${calBackedUp ? esc((state.safety.calibrationBackup.backedUpAt || '').replace('T', ' ').slice(0, 16)) : '无记录'}</strong></span>
-            <span>·</span>
-            <span>本地刷机状态：<strong>${state.safety.hasFlashedBefore ? `已刷过（首次 ${esc((state.safety.firstFlashAt || '').slice(0, 10))}）` : '首次（刷前将弹窗提醒）'}</strong></span>
-            ${(state.safety.hasFlashedBefore || calBackedUp) ? `<button class="btn-ghost" id="btn-reset-first-flash" type="button" style="height:24px;padding:0 8px;" title="重置本浏览器的首次刷机提醒记录">重置首次提示</button>` : ''}
-          </div>
-          <div class="segmented cal-mode-seg" role="tablist" aria-label="校准备份方式">
-            <button class="seg-btn ${state.calMode === 'rom-backup' ? 'is-active' : ''}" data-cal-mode="rom-backup" type="button">ROM BACKUP (推荐)</button>
-            <button class="seg-btn ${state.calMode === 'webusb' ? 'is-active' : ''}" data-cal-mode="webusb" type="button">WebUSB 直读</button>
-          </div>
-        </div>
-
-        <div class="usb-unlock-body">
-          ${state.calMode === 'rom-backup' ? `
-            <ol class="usb-steps-ol">
-              <li>将相机顶部<strong>驱动拨盘拨到 [Single]（单拍）</strong>、模式转盘置为照片档，插入 SD 卡后关机。</li>
-              <li>按住 <strong>[Playback] + [AF-ON]</strong> 开机约 2 秒松手 → 按 <strong>MENU/SET → 设置 (SETUP) → ROM BACKUP</strong>。</li>
-              <li><strong>仅选择 <span class="mono">DSC→SD</span></strong> 等待几秒导出（<span class="tone-danger">切勿触碰任何 <span class="mono">SDALL→DSC</span> 或 <span class="mono">ADJFLAG</span> 写入项</span>），完成后直接关机退出服务模式。</li>
-              <li>SD 卡根目录会生成 <span class="mono">S5M2A.TXT</span>（校准）、<span class="mono">S5M2F.TXT</span>（固定）、<span class="mono">S5M2U.TXT</span>（用户）、<span class="mono">S5M2K.TXT</span>（坏点）、<span class="mono">S5M2X.TXT</span>（串扰）合计 480 KB。挂载 SD 卡将自动识别，也可点击下方按钮直接选取。</li>
-            </ol>
-
-            <div class="usb-unlock-actions">
-              <label class="btn-secondary btn-sm" style="cursor:pointer;">
-                <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
-                <span>选取本地 S5M2*.TXT 文件</span>
-                <input type="file" id="cal-rom-input" accept=".txt,.TXT" multiple hidden>
-              </label>
-              <button class="btn-primary btn-sm" id="cal-rom-export-zip" type="button" ${romFiles.length === 0 ? 'disabled' : ''}>
-                <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
-                <span>校验并导出校准备份 ZIP${romFiles.length ? ` (${romFiles.length} 个文件)` : ''}</span>
-              </button>
-              ${state.calRomFiles.length ? `<button class="btn-ghost" id="cal-rom-clear" type="button">清空已选</button>` : ''}
-            </div>
-
-            ${romFiles.length ? `
-              <div class="cal-file-list">
-                ${romFiles.map(f => `
-                  <div class="cal-file-row">
-                    <div>
-                      <strong class="mono">${esc(f.filename)}</strong>
-                      <span class="muted" style="margin-left:8px;">AREA=${esc(f.area)} · ${formatBytes(f.size)} · 非零 ${f.nonZeroPct}% · CRC32=0x${esc(f.crc32)}</span>
-                    </div>
-                    <span class="status-dot-tag ${f.sizeOk && f.nonZero > 0 ? 'is-ok' : 'is-warn'}">
-                      ${f.fromSd ? 'SD 卡直读 · ' : ''}${f.sizeOk ? (f.nonZero > 0 ? '校验通过' : '全零警告') : '长度异常'}
-                    </span>
-                  </div>
-                `).join('')}
+      <!-- STEP 2: Build / Import / Inspect Firmware .BIN -->
+      <div id="fw-prepare-section">
+        ${state.fwSourceMode === 'patch-v37' ? renderPureL1PatcherHtml({ inWizard: false })
+          : state.fwSourceMode === 'local' ? renderLocalFwImportHtml()
+          : `
+            ${isRealTarget ? `
+              <div class="fw-meta-note" style="margin-bottom:12px;">
+                以下条目仅作 <strong>V3.80 基座固件规格与门禁对照</strong>（公开站点不分发松下 .BIN 整包）。写入真实 SD 卡或经 Wi-Fi 流式推送时，请切换至「V3.7 构建」或「导入」。
               </div>
-            ` : `<div class="fw-meta-note">尚未检测到 <span class="mono">S5M2*.TXT</span>：在真实 SD 卡执行完 <span class="mono">DSC→SD</span> 后挂载该卡目录，或点击上方「选取本地 S5M2*.TXT 文件」即可一键校验并打包含 <span class="mono">SHA256SUMS.txt</span> 的离线归档。</div>`}
-          ` : `
-            <div class="fw-meta-note">
-              <strong>100% 严格只读 <span class="mono">0x75</span>（零写入）</strong>：读取前强制校验 V3.7 代码位基线 <span class="mono">0x41D1EE8B4</span> 并以 2 ms 节流防竞态。因服务模式协议速率约 0.7–1.1 KB/s，每 128 KB 约需 2–3 分钟（期间持续通信相机不会自动关机）；若中途超时掉线，<strong>已读字节自动保留为断点</strong>，拔插 USB 后可无缝续读。如需包含 256 KB 坏点表 <span class="mono">KIZU</span>，建议切回左侧 <span class="mono">ROM BACKUP</span>。
-            </div>
-
-            <div class="cal-region-grid">
-              ${CALIBRATION_WINDOWS.map(w => {
-                const checked = state.calSelectedRegions.has(w.id);
-                const cached = state.calResumeMap.get(w.id);
-                const donePct = cached ? Math.round((cached.doneHalfwords / w.halfwords) * 100) : 0;
+            ` : ''}
+            <div class="fw-list" style="margin-bottom:16px;">
+              ${FIRMWARE_CATALOG.map(f => {
+                const isSel = f.id === state.selectedFwId;
                 return `
-                  <label class="cal-region-item ${checked ? 'is-checked' : ''}">
-                    <input type="checkbox" data-cal-reg="${w.id}" ${checked ? 'checked' : ''} ${state.calWebUsbBusy ? 'disabled' : ''}>
-                    <div class="cal-region-info">
-                      <div class="cal-region-top">
-                        <span>${esc(w.name)}</span>
-                        <span class="mono muted">${donePct > 0 ? (donePct >= 100 ? '已读 100%' : `断点 ${donePct}%`) : formatBytes(w.bytes)}</span>
-                      </div>
-                      <span class="cal-region-desc">${esc(w.desc)} · <span class="mono">${esc(w.physHex)}</span></span>
+                  <button class="fw-card ${isSel ? 'is-selected' : ''}" data-pick-fw="${f.id}" type="button">
+                    <div class="fw-card-head">
+                      <strong style="font-size:var(--text-sub);">${esc(f.title)}</strong>
+                      <span class="status-dot-tag ${f.isRecovery ? 'is-muted' : 'is-ok'}">${f.isRecovery ? '盲刷恢复卡' : '真机已验证'}</span>
                     </div>
-                  </label>
+                    <div class="mono muted">${esc(f.filename)} · ${esc(f.fwDisplay)} · ${formatBytes(f.size)} · ${esc(f.loader1Stub)}</div>
+                    <div style="font-size:var(--text-body);color:var(--muted);">${esc(f.summary)}</div>
+                  </button>
                 `;
               }).join('')}
             </div>
-
-            <div class="usb-unlock-actions">
-              <button class="btn-primary btn-sm" id="cal-usb-start" type="button" ${state.calWebUsbBusy || selCalBytes === 0 ? 'disabled' : ''}>
-                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
-                <span>${state.calWebUsbBusy ? '正在只读校准区…' : (hasResumeCache ? `从断点继续读取 (${formatBytes(selCalBytes)})` : `连接 04DA:2370 只读备份 (${formatBytes(selCalBytes)} · 约 ${selCalMins} 分钟)`)}</span>
-              </button>
-              ${state.calWebUsbBusy ? `<button class="btn-secondary btn-sm" id="cal-usb-pause" type="button">暂停并保留断点</button>` : ''}
-              ${(!state.calWebUsbBusy && (completedCachedRegions > 0 || state.calLastRegions.length > 0)) ? `<button class="btn-secondary btn-sm" id="cal-usb-export-partial" type="button">导出已读备份 ZIP</button>` : ''}
-              ${(!state.calWebUsbBusy && hasResumeCache) ? `<button class="btn-ghost" id="cal-usb-clear-resume" type="button">清空断点缓存</button>` : ''}
-            </div>
-
-            ${(state.calWebUsbBusy || state.calProgress) ? `
-              <div style="display:flex;flex-direction:column;gap:6px;">
-                <div class="progress-track"><div class="progress-fill" id="cal-prog-fill" style="width:${state.calProgress?.pct || 0}%;"></div></div>
-                <div class="cal-prog-meta">
-                  <span class="mono" id="cal-prog-text">${state.calProgress ? `${esc(state.calProgress.regionName)}：${formatBytes(state.calProgress.globalDoneBytes)} / ${formatBytes(state.calProgress.globalTotalBytes)} (${state.calProgress.pct}%)` : '等待连接 04DA:2370 并校验 V3.7 基线…'}</span>
-                </div>
-              </div>
-            ` : ''}
-
-            ${state.calLogs.length ? `<pre class="usb-unlock-log" id="cal-usb-log">${esc(state.calLogs.join('\n'))}</pre>` : ''}
           `}
-        </div>
-      </section>
+      </div>
 
-      <!-- Step 2: Real WebUSB 04DA:2370 Dual-Baseline Signature Unlock (1:1 s5m2_sig_unlock.py) -->
-      <section class="usb-unlock-card" aria-label="USB 服务模式双基线跳签">
-        <div class="usb-unlock-head">
-          <div class="usb-unlock-head-left">
-            <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-key"/></svg>
-            <div>
-              <strong style="font-size:var(--text-sub);">USB 服务模式双基线跳签（WebUSB 04DA:2370）</strong>
-              <div class="muted" style="font-size:var(--text-meta);">Vendor Class 免驱直连（macOS / Windows / Linux Chrome & Edge），1:1 复刻 <span class="mono">s5m2_sig_unlock.py</span> 严格无重试双基线护栏</div>
-            </div>
-          </div>
-          <span class="status-dot-tag ${usbBadgeCls}">${esc(usbBadgeTxt)}</span>
-        </div>
-        <div class="usb-unlock-body">
-          <ol class="usb-steps-ol">
-            <li>先在下方或读卡器将本地打好的基座固件（如 <span class="mono">S5M2_V38.BIN</span>，须含 <span class="mono">eep_fix=1</span>）写入 SD 卡根目录并完成 CRC32 回读校验。</li>
-            <li>相机拔线关机 → 按住 <strong>[Playback] + [AF-ON]</strong> 开机约 2 秒松手 → 用数据线直连电脑（枚举为 <span class="mono">04DA:2370</span>）。</li>
-            <li>建议先点「只读检测双基线」核对 <span class="mono">0x40F88801A</span> 与 V3.7 代码位 <span class="mono">0x41D1EE8B4 (b.eq)</span>，再执行跳签写入 <span class="mono">0x0001</span>。</li>
-            <li>跳签通过后<strong>不要关机</strong>，直接拔掉 USB 线，进入机身「设置 → 固件版本 → 固件更新」完成首次基座刷入。</li>
-          </ol>
-          <div class="usb-unlock-actions">
-            <button class="btn-secondary btn-sm" id="usb-sig-check" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>
-              <svg class="ic" aria-hidden="true"><use href="#ic-shield"/></svg>
-              <span>只读检测双基线</span>
-            </button>
-            <button class="btn-primary btn-sm" id="usb-sig-unlock" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>
-              <svg class="ic" aria-hidden="true"><use href="#ic-key"/></svg>
-              <span>执行跳签 (写 0x0001)</span>
-            </button>
-            <button class="btn-ghost" id="usb-sig-restore" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>易失恢复 (0x0000)</button>
-            <button class="btn-ghost" id="usb-sig-selftest" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>离线协议自检</button>
-          </div>
-          ${state.usbUnlockLogs.length ? `<pre class="usb-unlock-log" id="usb-unlock-log">${esc(state.usbUnlockLogs.join('\n'))}</pre>` : ''}
-
-          <!-- OS-Aware Driver Kit Setup Section (Windows WinUSB + CDC, macOS driverless, Linux udev) -->
-          <div class="driver-section">
-            <div class="driver-head">
-              <span class="driver-title">
-                USB 驱动配置（当前系统：${caps.platform === 'windows' ? 'Windows' : caps.platform === 'macos' ? 'macOS' : caps.platform === 'linux' ? 'Linux' : '桌面端'}）
-              </span>
-              <div class="segmented" role="tablist" aria-label="操作系统驱动说明">
-                <button class="seg-btn ${state.driverTab === 'windows' ? 'is-active' : ''}" data-drv-tab="windows" type="button">Windows 驱动</button>
-                <button class="seg-btn ${state.driverTab === 'macos' ? 'is-active' : ''}" data-drv-tab="macos" type="button">macOS</button>
-                <button class="seg-btn ${state.driverTab === 'linux' ? 'is-active' : ''}" data-drv-tab="linux" type="button">Linux</button>
-              </div>
-            </div>
-
-            ${state.driverTab === 'windows' ? `
-              <div class="driver-panel">
-                <p>Windows 10/11 需为服务模式设备 <span class="mono">04DA:2370</span> 一次性绑定系统内置 <strong>WinUSB</strong> 驱动并写入 WebUSB 必需的 <span class="mono">DeviceInterfaceGUIDs</span>（完全兼容 <strong>Secure Boot</strong>，同时附带 <span class="mono">04DA:FFFE</span> 串口驱动配置与一键卸载脚本）。</p>
-                <div class="driver-actions">
-                  <button class="btn-primary btn-sm" id="btn-dl-win-driver" type="button" ${state.driverDownloading ? 'disabled' : ''}>
-                    <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
-                    <span>${state.driverDownloading ? '正在打包驱动…' : '下载 Windows 驱动包 (.zip)'}</span>
-                  </button>
-                  <a class="btn-secondary btn-sm" href="${ZADIG_OFFICIAL_URL}" target="_blank" rel="noopener noreferrer">
-                    下载官方 Zadig 2.9 (.exe)
-                  </a>
-                  <a class="sync-link" href="${ZADIG_HOMEPAGE_URL}" target="_blank" rel="noopener noreferrer">Zadig 官网 ↗</a>
-                </div>
-                <ol class="usb-steps-ol">
-                  <li>相机按住 <strong>[Playback] + [AF-ON]</strong> 开机 2 秒松手后连接 USB，解压驱动包并双击 <span class="mono">windows\\双击一键配置WinUSB驱动.bat</span>。</li>
-                  <li>向导支持一键调用官方 Zadig 2.9 或零下载绑定 Windows 自带 <span class="mono">WinUsb Device</span>，并自动补全注册表 <span class="mono">DeviceInterfaceGUIDs</span>。</li>
-                  <li>配置完毕后回到本页点击上方「只读检测双基线」即可；日后如需还原，运行 <span class="mono">卸载恢复默认驱动.bat</span> 即可无痕清理。</li>
-                </ol>
-              </div>
-            ` : state.driverTab === 'macos' ? `
-              <div class="driver-panel">
-                <p><strong>macOS Chrome / Edge 原生免驱动</strong>：服务模式 <span class="mono">04DA:2370</span>（Vendor Class <span class="mono">0xFF</span>）与 USB 串口 <span class="mono">04DA:FFFE</span> 均无内核抢占，相机进入服务模式插线后直接点击上方「只读检测双基线」即可。</p>
-                <p>如浏览器提示访问被拒绝或接口被占用，请先关闭正在占用该设备的终端脚本（如 <span class="mono">s5m2_sig_unlock.py</span> / libusb），重新插拔 USB 数据线后再试。</p>
-              </div>
-            ` : `
-              <div class="driver-panel">
-                <p>Linux 桌面端 Chrome / Edge 需添加 udev 权限规则，放行普通用户访问 <span class="mono">04DA:2370</span> 与 <span class="mono">04DA:FFFE</span>：</p>
-                <div class="driver-actions">
-                  <button class="btn-secondary btn-sm" id="btn-dl-linux-udev" type="button">
-                    <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
-                    <span>下载 99-lumen-s5m2.rules</span>
-                  </button>
-                  <button class="btn-ghost" id="btn-copy-linux-udev" type="button">复制安装命令</button>
-                </div>
-                <div class="driver-cmd-row">
-                  <code>sudo install -m 644 99-lumen-s5m2.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger</code>
-                </div>
-              </div>
-            `}
-          </div>
-        </div>
-      </section>
-
-      <!-- Current Card Root Firmware -->
-      <div class="panel-card">
+      <!-- STEP 3: Current Card Root Firmware Status -->
+      <div class="panel-card" id="fw-sd-root-card">
         <div class="panel-card-head">
           <h3>当前卡上根目录固件</h3>
           ${cur?.present ? `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               ${state.device.channel === 'real-sd' ? `<button class="btn-secondary btn-sm" id="fw-verify-sd-full" type="button">完整校验 CRC32</button>` : ''}
-              <button class="btn-ghost" id="fw-clear-root" type="button">${state.device.channel === 'real-sd' || state.device.channel === 'real-wifi' ? '从卡上删除' : '移除根目录文件'}</button>
+              <button class="btn-ghost" id="fw-clear-root" type="button">从卡上删除</button>
             </div>
-          ` : '<span class="status-dot-tag is-muted">未放置固件</span>'}
+          ` : (!isRealTarget ? `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button class="btn-primary btn-sm" id="fw-mount-sd-btn" type="button">挂载真实 SD 卡</button>
+              <button class="btn-secondary btn-sm" id="fw-open-conn-btn" type="button">连接 Wi-Fi</button>
+            </div>
+          ` : '<span class="status-dot-tag is-muted">根目录干净</span>')}
         </div>
         <div class="panel-card-body">
           ${cur?.present ? `
@@ -3708,352 +4959,32 @@ function renderFirmwareStage(container, animCls) {
                 <span class="kv-v mono">${formatBytes(cur.size)} · 0x${esc(cur.crc32)} ${cur.crcOk === true ? '<span class="tone-ok">✓</span>' : cur.crcOk === false ? '<span class="tone-danger">✗</span>' : '<span class="muted">(点上方完整校验)</span>'}</span>
               </div>
             </div>
-          ` : `<p class="muted" style="margin:0;font-size:var(--text-body);">当前 SD 卡根目录干净，未放置 .BIN 或 MC8223.upd 升级容器。</p>`}
+          ` : (!isRealTarget
+            ? `<p class="muted" style="margin:0;font-size:var(--text-body);">尚未挂载真实 SD 卡目录或连接相机 Wi-Fi。在上方构建或导入 <span class="mono">S5M2_V38.BIN</span> 后，点击右上角「挂载真实 SD 卡」即可直写并执行逐字节 CRC32 回读校验，或直接下载手动拷贝到 SD 卡根目录。</p>`
+            : `<p class="muted" style="margin:0;font-size:var(--text-body);">当前已挂载真实 SD 卡根目录干净，未放置 .BIN 或 MC8223.upd 升级容器。在上方构建或导入固件后，可通过右侧栏直接写入并回读校验。</p>`)}
         </div>
       </div>
 
-      ${state.fwSourceMode === 'patch-v37' ? (() => {
-        const l1Manifest = getL1PatchManifest();
-        const keyReady = Boolean(state.patchKeyBytes);
-        const stockReady = Boolean(state.stockV37Bytes);
-        const built = state.patchBuildResult;
-        const canBuild = Boolean(l1Manifest && keyReady && stockReady && !state.patchBuildBusy);
-        return `
-          <section class="patch-v37-card" id="patch-v37-card" aria-label="官方 S5M2 V3.7 原地构建纯 L1 基座固件">
-            <div class="usb-unlock-head">
-              <div class="usb-unlock-head-left">
-                <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-chip"/></svg>
-                <div style="min-width:0;">
-                  <strong style="font-size:var(--text-sub);">官方 V3.7 原地构建纯 L1 底座（浏览器纯本地生成 S5M2_V38.BIN）</strong>
-                  <div class="muted" style="font-size:var(--text-meta);">仅改 <span class="mono">#6</span>（${l1Manifest ? `${l1Manifest.loader_size} B` : '4 KB'} <span class="mono">sd_loader</span>）与 <span class="mono">#18 eep_fix=1</span>，<span class="mono">01_loader1</span> / <span class="mono">05_program</span> 零改动</div>
-                </div>
-              </div>
-              <span class="status-dot-tag is-info">严格仅支持 DC-S5M2 V3.7</span>
-            </div>
-
-            <div class="usb-unlock-body">
-              <div class="fw-meta-note">
-                <strong>适用范围说明</strong>：本工具<strong>严格仅支持松下官方 DC-S5M2 V3.7 固件</strong>（<span class="mono">0x0374 · 179,207,168 B · SHA-256 ${S5M2_V37_STOCK_SHA256.slice(0, 12)}…</span>），全程在浏览器内存完成，不上传原厂包、不内置任何明文密钥。生成的纯 L1 底座支持 <span class="mono">LUMEN.LMD</span> 与全部 20+ 纯 SD 插件；如需原生 <span class="mono">USB-SSD</span> / <span class="mono">WIFISRV rfs1</span> 或 <span class="mono">focus_plus</span>，请本机运行 <span class="mono">mods/build.py</span> 后切至「导入」。
-              </div>
-
-              <!-- Step A: AES-5 Key (Scheme 1 WebUSB from user's camera + Scheme 2 offline manual fallback) -->
-              <div class="patch-step-block">
-                <div class="patch-step-head">
-                  <span class="patch-step-title">A. 获取 S5M2 V3.7 固件密钥（零硬编码 · 仅驻留本次内存）</span>
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <span class="status-dot-tag ${keyReady ? 'is-ok' : 'is-muted'}">
-                      ${keyReady
-                        ? (state.patchKeySource === 'webusb-camera' ? '已从本机读取 (SHA-256 OK)' : '已本地载入 (SHA-256 OK)')
-                        : '待获取密钥'}
-                    </span>
-                    ${keyReady ? `<button class="btn-ghost" id="btn-key-clear" type="button" style="height:24px;padding:0 8px;">清除内存密钥</button>` : ''}
-                    <div class="segmented cal-mode-seg" role="tablist" aria-label="密钥获取方式">
-                      <button class="seg-btn ${state.patchKeyMode === 'webusb' ? 'is-active' : ''}" data-key-mode="webusb" type="button">方案 1：本机秒读 (推荐)</button>
-                      <button class="seg-btn ${state.patchKeyMode === 'manual' ? 'is-active' : ''}" data-key-mode="manual" type="button">方案 2：离线手填兜底</button>
-                    </div>
-                  </div>
-                </div>
-
-                ${state.patchKeyMode === 'webusb' ? `
-                  <p class="muted" style="margin:0;font-size:var(--text-meta);line-height:1.55;">
-                    相机按 <strong>[Playback] + [AF-ON]</strong> 进入服务模式（<span class="mono">04DA:2370</span>）插线后，点击下方按钮经只读 <span class="mono">0x75</span> 先核验 <strong>V3.7 代码基线</strong>（<span class="mono">0x41D1EE8B4</span>）与 <span class="mono">1.0f</span> 哨兵，约 20 ms 即可从本机 DRAM（<span class="mono">0x4_0F9E6B90</span>）读出 16 B 密钥并核对公开摘要（<span class="mono">${S5M2_AES5_KEY_SHA256.slice(0, 12)}…</span>），绝不显示明文或写入存储。
-                  </p>
-                  <div class="usb-unlock-actions">
-                    <button class="btn-secondary btn-sm" id="btn-key-webusb" type="button" ${state.patchKeyBusy ? 'disabled' : ''}>
-                      <svg class="ic" aria-hidden="true"><use href="#ic-key"/></svg>
-                      <span>${state.patchKeyBusy ? '正在读取本机 V3.7 密钥…' : (keyReady ? '重新从本机读取 V3.7 密钥' : '连接 04DA:2370 从本机秒读 V3.7 密钥')}</span>
-                    </button>
-                  </div>
-                ` : `
-                  <p class="muted" style="margin:0;font-size:var(--text-meta);line-height:1.55;">
-                    离线兜底：无需连接相机，可粘贴 32 位十六进制 S5M2 AES-5 密钥，或直接选择本地 <span class="mono">KEY_DC-S5M2.txt</span> / <span class="mono">KEYS.md</span>（自动按公开 SHA-256 匹配 S5M2 条目，绝不上传或保存）。
-                  </p>
-                  <div class="key-input-row">
-                    <input class="inline-input mono" id="input-key-hex" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 32 位十六进制 S5M2 AES-5 密钥…" aria-label="S5M2 AES-5 密钥">
-                    <button class="btn-secondary btn-sm" id="btn-key-apply" type="button">校验载入</button>
-                    <label class="btn-secondary btn-sm" style="cursor:pointer;">
-                      <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
-                      <span>导入 .txt / KEYS.md</span>
-                      <input type="file" id="input-key-file" accept=".txt,.md,.TXT,.MD" hidden>
-                    </label>
-                  </div>
-                `}
-                ${state.patchKeyLogs.length ? `<pre class="usb-unlock-log" id="patch-key-log">${esc(state.patchKeyLogs.join('\n'))}</pre>` : ''}
-              </div>
-
-              <!-- Step B: Drop official Panasonic S5M2 V3.7 firmware (.zip or .bin) -->
-              <div class="patch-step-block">
-                <div class="patch-step-head">
-                  <span class="patch-step-title">B. 拖入松下官方原厂 S5M2 V3.7 固件（支持 .zip 直拖自动解压 / .bin）</span>
-                  <span class="status-dot-tag ${stockReady ? 'is-ok' : (state.stockV37Error ? 'is-danger' : 'is-muted')}" id="stock-v37-status-badge">
-                    ${state.stockV37Checking ? esc(state.stockV37StatusMsg || '正在解压 / 校验 SHA-256…') : (stockReady ? '官方 V3.7 验证通过' : (state.stockV37Error ? '版本不符已拒绝' : '等待官方 V3.7'))}
-                  </span>
-                </div>
-                <div class="stock-helper-row">
-                  <span class="muted">按开源与版权规范本页不托管松下原厂包；从松下全画幅官网下载 <strong>DC-S5M2 Ver.3.7</strong> 后，<strong>无需手动解压</strong>可直接拖入 <span class="mono">.zip</span> 或 <span class="mono">.bin</span>。</span>
-                  <div class="stock-helper-links">
-                    <a class="btn-secondary btn-sm" id="btn-panasonic-v37-portal" href="${PANASONIC_S5M2_FW_URL}" target="_blank" rel="noopener noreferrer">
-                      <span>松下官网下载 V3.7 ↗</span>
-                    </a>
-                    ${(!stockReady && state.stockV37CacheMeta) ? `
-                      <button class="btn-secondary btn-sm" id="btn-stock-v37-load-cache" type="button" ${state.stockV37Checking ? 'disabled' : ''}>
-                        <span>从本机缓存载入 (${esc(state.stockV37CacheMeta.filename.split(' ')[0])})</span>
-                      </button>
-                    ` : ''}
-                    ${(stockReady && !state.stockV37CacheMeta) ? `
-                      <button class="btn-ghost" id="btn-stock-v37-save-cache" type="button" ${state.stockV37CacheBusy ? 'disabled' : ''} style="height:28px;padding:0 10px;">
-                        ${state.stockV37CacheBusy ? '正在缓存…' : '缓存到本机浏览器（下次免重拖）'}
-                      </button>
-                    ` : ''}
-                    ${state.stockV37CacheMeta ? `
-                      <button class="btn-ghost" id="btn-stock-v37-clear-cache" type="button" ${state.stockV37CacheBusy ? 'disabled' : ''} style="height:28px;padding:0 10px;">
-                        清除本机缓存
-                      </button>
-                    ` : ''}
-                  </div>
-                </div>
-                <div class="stock-drop-compact ${stockReady ? 'is-ready' : (state.stockV37Error ? 'is-error' : '')}" id="stock-v37-drop">
-                  <div style="min-width:0;flex:1;">
-                    <div style="font-weight:600;font-size:var(--text-body);">
-                      ${stockReady
-                        ? `已锁定官方 V3.7：${esc(state.stockV37Filename)}`
-                        : '拖入松下官网下载的 S5m2_V37.zip 或 S5m2_V37.bin（179,207,168 B）'}
-                    </div>
-                    <div class="mono muted" style="font-size:var(--text-meta);margin-top:2px;">
-                      ${state.stockV37Error
-                        ? `<span class="tone-danger">${esc(state.stockV37Error)}</span>`
-                        : (stockReady
-                          ? `SHA-256=${S5M2_V37_STOCK_SHA256.slice(0, 16)}… · 01_loader1=stock-v37 · 05_program 冻结${state.stockV37CacheMeta ? ' · 已本机缓存' : ''}`
-                          : `自动内存中解压 .zip 并校验 SHA-256 == ${S5M2_V37_STOCK_SHA256.slice(0, 16)}…，非 V3.7 自动拦截`)}
-                    </div>
-                  </div>
-                  <div class="stock-drop-actions">
-                    <label class="btn-secondary btn-sm" style="cursor:pointer;">
-                      <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
-                      <span>${stockReady ? '更换文件' : '选择 V3.7 .zip / .bin'}</span>
-                      <input type="file" id="input-stock-v37" accept=".zip,.ZIP,.bin,.BIN,.upd,.UPD" hidden>
-                    </label>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Step C: Build & verify S5M2_V38.BIN in browser -->
-              <div class="patch-step-block">
-                <div class="patch-step-head">
-                  <span class="patch-step-title">C. 原地构建并复核 S5M2_V38.BIN（含 LZ4 / AES-5 双回环与引导链门禁）</span>
-                  <span class="mono muted" style="font-size:var(--text-meta);">
-                    ${l1Manifest ? `sd_loader ${l1Manifest.loader_size} B · commit ${esc(l1Manifest.lumen_commit_short || 'synced')}` : '正在加载补丁清单…'}
-                  </span>
-                </div>
-                <div class="usb-unlock-actions">
-                  <button class="btn-primary btn-sm" id="btn-build-pure-l1" type="button" ${canBuild ? '' : 'disabled'}>
-                    <svg class="ic" aria-hidden="true"><use href="#ic-bolt"/></svg>
-                    <span>${state.patchBuildBusy ? '正在本地构建与校验…' : '原地生成 S5M2_V38.BIN（约 3 秒）'}</span>
-                  </button>
-                  ${built ? `
-                    <button class="btn-secondary btn-sm" id="btn-dl-built-l1" type="button">
-                      <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
-                      <span>下载 S5M2_V38.BIN</span>
-                    </button>
-                    <button class="btn-secondary btn-sm" id="btn-flash-built-l1" type="button">
-                      <span>${isWifiMode() ? '经 Wi-Fi 推送到相机' : '写入 SD 卡根目录并回读'}</span>
-                    </button>
-                  ` : ''}
-                </div>
-
-                ${(state.patchBuildBusy || state.patchBuildProgress) ? `
-                  <div style="display:flex;flex-direction:column;gap:6px;">
-                    <div class="progress-track"><div class="progress-fill" id="patch-prog-fill" style="width:${state.patchBuildProgress?.pct || 0}%;"></div></div>
-                    <div class="cal-prog-meta">
-                      <span class="mono" id="patch-prog-text">[${state.patchBuildProgress?.pct || 0}%] ${esc(state.patchBuildProgress?.msg || '')}</span>
-                    </div>
-                  </div>
-                ` : ''}
-
-                ${state.patchBuildError ? `<div class="banner-strip is-danger" style="margin:0;"><span>${esc(state.patchBuildError)}</span></div>` : ''}
-
-                ${built ? `
-                  <div class="banner-strip is-ok" style="margin:0;">
-                    <div class="banner-left">
-                      <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-shield"/></svg>
-                      <span>
-                        <strong>S5M2_V38.BIN 已生成并全部通过门禁</strong>（耗时 ${esc(built.elapsedSec)}s）：
-                        <span class="mono">CRC32=0x${esc(built.crc32)}</span> ·
-                        <span class="mono">#6 余量 +${(built.packed06Margin / 1048576).toFixed(2)} MiB</span> ·
-                        <span class="mono">01_loader1=stock-v37</span> ·
-                        <span class="mono">05_program 0 字节改动</span> ·
-                        <span class="mono">eep_fix=+0x1801A=1</span>
-                      </span>
-                    </div>
-                  </div>
-                ` : ''}
-              </div>
-            </div>
-          </section>
-        `;
-      })() : state.fwSourceMode === 'local' ? `
-        <div class="dropzone" id="fw-drop">
-          <svg class="ic muted" style="width:28px;height:28px;" aria-hidden="true"><use href="#ic-upload"/></svg>
-          <h3>拖入本地基座固件 .BIN 或官方盲刷卡 MC8223.upd</h3>
-          <p>公开网页按合规红线不托管松下 .BIN 整包。拖入本地由 <span class="mono">mods/build.py</span> 生成的固件后，浏览器在本地完整校验 <span class="mono">UPD\\0</span> 头、58 项分区表、<span class="mono">01_loader1</span> SHA-256、引导分区为空与全量 CRC32，并在 Chrome / Edge 下 4 MiB 分块直写 SD 卡根目录并逐字节回读。</p>
-          <div class="drop-actions">
-            <label class="btn-primary btn-sm" style="cursor:pointer;">
-              选取本地 .BIN / .upd 文件
-              <input type="file" id="fw-input" accept=".bin,.upd,.BIN,.UPD,.dat,.DAT" hidden>
-            </label>
-          </div>
-        </div>
-        <details class="fw-build-hint">
-          <summary>
-            <span>还没有本地 V3.80 基座 .BIN？查看本机安全构建命令（含 boot_guard 与救砖门禁）</span>
-            <span class="mono">mods/build.py</span>
-          </summary>
-          <div class="fw-build-hint-body">
-            <div>在本地 Lumen 仓库放置官方 V3.7 固件后，运行以下命令生成包含全功能底座与 <span class="mono">eep_fix=1</span> 的可刷入固件，再拖入上方写卡：</div>
-            <div class="driver-cmd-row">
-              <code>python3 mods/build.py --features all --real-hardware --recovery-guard --out S5M2_V38.BIN</code>
-              <button class="btn-secondary btn-sm" id="btn-copy-fw-cmd" type="button">复制</button>
-            </div>
-          </div>
-        </details>
-        ${state.localFwParsed ? `
-          <div class="panel-card">
-            <div class="panel-card-head">
-              <h3>本地固件门禁解析结果</h3>
-              <span class="status-dot-tag ${state.localFwParsed.valid && state.localFwParsed.versionOk && state.localFwParsed.bootChainOk ? 'is-ok' : 'is-danger'}">
-                ${state.localFwParsed.valid && state.localFwParsed.versionOk && state.localFwParsed.bootChainOk ? '全部门禁通过' : '拦截'}
-              </span>
-            </div>
-            <div class="panel-card-body">
-              ${state.localFwParsed.error ? `<p class="tone-danger" style="margin:0;">${esc(state.localFwParsed.error)}</p>` : `
-                <div class="sd-core-grid">
-                  <div class="kv-pair"><span class="kv-k">文件</span><span class="kv-v mono">${esc(state.localFwParsed.filename)}</span></div>
-                  <div class="kv-pair"><span class="kv-k">机型 / 版本</span><span class="kv-v mono">${esc(state.localFwParsed.modelId)} · ${esc(state.localFwParsed.fwVersion)}</span></div>
-                  <div class="kv-pair"><span class="kv-k">01_loader1 核验</span><span class="kv-v ${state.localFwParsed.loader1Ok ? 'tone-ok' : 'tone-danger'}">${esc(state.localFwParsed.loader1Stub)}</span></div>
-                  <div class="kv-pair"><span class="kv-k">分区表 / CRC32</span><span class="kv-v mono">${state.localFwParsed.partCount} 项 · 0x${esc(state.localFwParsed.calcCrc32)}</span></div>
-                </div>
-              `}
-            </div>
-          </div>
-        ` : ''}
-      ` : `
-        ${isRealTarget ? `
-          <div class="fw-meta-note" style="margin-bottom:12px;">
-            以下条目仅作 <strong>V3.80 基座固件规格与门禁对照</strong>（公开站点不分发松下 .BIN 整包）。写入真实 SD 卡或经 Wi-Fi 流式推送时，请切换至「本地导入」选取本机文件。
-          </div>
-        ` : ''}
-        <div class="fw-list">
-          ${FIRMWARE_CATALOG.map(f => {
-            const isSel = f.id === state.selectedFwId;
-            return `
-              <button class="fw-card ${isSel ? 'is-selected' : ''}" data-pick-fw="${f.id}" type="button">
-                <div class="fw-card-head">
-                  <strong style="font-size:var(--text-sub);">${esc(f.title)}</strong>
-                  <span class="status-dot-tag ${f.isRecovery ? 'is-muted' : 'is-ok'}">${f.isRecovery ? '盲刷恢复卡' : '真机已验证'}</span>
-                </div>
-                <div class="mono muted">${esc(f.filename)} · ${esc(f.fwDisplay)} · ${formatBytes(f.size)} · ${esc(f.loader1Stub)}</div>
-                <div style="font-size:var(--text-body);color:var(--muted);">${esc(f.summary)}</div>
-              </button>
-            `;
-          }).join('')}
-        </div>
-      `}
+      <!-- STEP 4: Real WebUSB 04DA:2370 Dual-Baseline Signature Unlock -->
+      ${renderUsbSigUnlockHtml({ inWizard: false, showDriverSection: true })}
     </div>
   `;
 
+  document.getElementById('fw-goto-start-wiz')?.addEventListener('click', () => navigate('start'));
   document.getElementById('fw-switch-sd-btn')?.addEventListener('click', openConnModal);
-  document.getElementById('btn-reset-first-flash')?.addEventListener('click', () => {
-    state.safety = resetFirstFlashPrompt({ clearBackup: false });
-    showToast('已重置本浏览器首次刷机记录（下次刷入/跳签前将重新提示确认备份）');
-    state.shouldAnimateStage = false;
-    renderApp();
-  });
-  container.querySelectorAll('[data-cal-mode]').forEach(btn => btn.addEventListener('click', () => {
-    state.calMode = btn.dataset.calMode;
-    state.shouldAnimateStage = false;
-    renderStageContent();
+  document.getElementById('fw-mount-sd-btn')?.addEventListener('click', mountRealSdDirect);
+  document.getElementById('fw-open-conn-btn')?.addEventListener('click', openConnModal);
+  container.querySelectorAll('[data-pipe-target]').forEach(btn => btn.addEventListener('click', () => {
+    document.getElementById(btn.dataset.pipeTarget)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
-  document.getElementById('cal-rom-input')?.addEventListener('change', (e) => {
-    importLocalRomBackupFiles(e.target.files);
-    e.target.value = '';
-  });
-  document.getElementById('cal-rom-export-zip')?.addEventListener('click', exportRomBackupArchive);
-  document.getElementById('cal-rom-clear')?.addEventListener('click', () => {
-    state.calRomFiles = [];
-    state.shouldAnimateStage = false;
-    renderStageContent();
-  });
-  container.querySelectorAll('[data-cal-reg]').forEach(cb => cb.addEventListener('change', () => {
-    const id = cb.dataset.calReg;
-    if (cb.checked) state.calSelectedRegions.add(id);
-    else state.calSelectedRegions.delete(id);
-    state.shouldAnimateStage = false;
-    renderStageContent();
-  }));
-  document.getElementById('cal-usb-start')?.addEventListener('click', startWebUsbCalibrationBackup);
-  document.getElementById('cal-usb-pause')?.addEventListener('click', () => {
-    state.calAbortCtrl?.abort();
-  });
-  document.getElementById('cal-usb-export-partial')?.addEventListener('click', exportPartialWebUsbBackup);
-  document.getElementById('cal-usb-clear-resume')?.addEventListener('click', () => {
-    state.calResumeMap.clear();
-    state.calProgress = null;
-    state.calLogs = [];
-    showToast('已清空 WebUSB 断点缓存');
-    state.shouldAnimateStage = false;
-    renderStageContent();
-  });
 
-  document.getElementById('usb-sig-check')?.addEventListener('click', () => runFirmwareUsbUnlock('check'));
-  document.getElementById('usb-sig-unlock')?.addEventListener('click', () => runFirmwareUsbUnlock('unlock'));
-  document.getElementById('usb-sig-restore')?.addEventListener('click', () => runFirmwareUsbUnlock('restore'));
-  document.getElementById('usb-sig-selftest')?.addEventListener('click', runFirmwareUsbSelftest);
+  bindCalibrationSectionEvents(container);
+  if (state.fwSourceMode === 'patch-v37') bindPureL1PatcherEvents(container);
+  else if (state.fwSourceMode === 'local') bindLocalFwImportEvents(container);
+  bindUsbSigUnlockEvents(container);
 
-  container.querySelectorAll('[data-drv-tab]').forEach(btn => btn.addEventListener('click', () => {
-    state.driverTab = btn.dataset.drvTab;
-    state.shouldAnimateStage = false;
-    renderStageContent();
-  }));
-  document.getElementById('btn-dl-win-driver')?.addEventListener('click', downloadWindowsDriverKit);
-  document.getElementById('btn-dl-linux-udev')?.addEventListener('click', downloadLinuxUdevRule);
-  document.getElementById('btn-copy-linux-udev')?.addEventListener('click', async () => {
-    const cmd = 'sudo install -m 644 99-lumen-s5m2.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger';
-    try { await navigator.clipboard.writeText(cmd); showToast('已复制 Linux udev 安装命令'); } catch { showToast(cmd); }
-  });
-  document.getElementById('btn-copy-fw-cmd')?.addEventListener('click', async () => {
-    const cmd = 'python3 mods/build.py --features all --real-hardware --recovery-guard --out S5M2_V38.BIN';
-    try { await navigator.clipboard.writeText(cmd); showToast('已复制基座固件构建命令'); } catch { showToast(cmd); }
-  });
   document.getElementById('fw-verify-sd-full')?.addEventListener('click', verifyCurrentSdFirmwareFull);
-
-  document.getElementById('fw-clear-root')?.addEventListener('click', async () => {
-    const fname = state.device.sdFirmware?.filename;
-    if (state.device.channel === 'real-sd' && state.realRootHandle && fname) {
-      try {
-        await deleteRealSdFile(state.realRootHandle, [fname]);
-        state.device = await scanRealSdDirectory(state.realRootHandle);
-        showToast(`已从真实 SD 卡删除根目录 /${fname}`);
-      } catch (err) {
-        showToast(`删除卡上固件失败：${err.message || err}`);
-        return;
-      }
-      renderApp();
-      return;
-    }
-    if (state.device.channel === 'real-wifi' && state.device.wifiState?.supportsSdDelete && fname) {
-      try {
-        await wifiSdDelete(state.device.wifiState.baseUrl, state.device.wifiState.token, `/${fname}`);
-        showToast(`已通过 Wi-Fi DFS_Delete 删除根目录 /${fname}`);
-      } catch (err) {
-        showToast(`Wi-Fi 删除固件失败：${err.message || err}`);
-        return;
-      }
-    } else {
-      showToast('已移除根目录固件文件');
-    }
-    state.device.sdFirmware = { present: false, filename: null };
-    renderApp();
-  });
+  document.getElementById('fw-clear-root')?.addEventListener('click', deleteCurrentSdRootFirmware);
 
   container.querySelectorAll('[data-pick-fw]').forEach(btn => btn.addEventListener('click', () => {
     state.selectedFwId = btn.dataset.pickFw;
@@ -4061,66 +4992,6 @@ function renderFirmwareStage(container, animCls) {
     renderInspector();
     if (window.innerWidth <= 1024) openMobileInspector();
   }));
-
-  container.querySelectorAll('[data-key-mode]').forEach(btn => btn.addEventListener('click', () => {
-    state.patchKeyMode = btn.dataset.keyMode;
-    if (!state.patchKeyBytes) state.patchKeyLogs = [];
-    state.shouldAnimateStage = false;
-    renderStageContent();
-  }));
-  document.getElementById('btn-stock-v37-load-cache')?.addEventListener('click', loadStockV37FromLocalCache);
-  document.getElementById('btn-stock-v37-save-cache')?.addEventListener('click', saveStockV37ToLocalCache);
-  document.getElementById('btn-stock-v37-clear-cache')?.addEventListener('click', clearStockV37LocalCache);
-  document.getElementById('btn-key-clear')?.addEventListener('click', clearPatchKeyFromMemory);
-  document.getElementById('btn-key-webusb')?.addEventListener('click', extractPatchKeyViaWebUsb);
-  document.getElementById('btn-key-apply')?.addEventListener('click', () => {
-    const val = document.getElementById('input-key-hex')?.value || '';
-    loadPatchKeyFromManualText(val, 'manual-hex');
-  });
-  document.getElementById('input-key-file')?.addEventListener('change', async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (f) await loadPatchKeyFromManualText(await f.text(), 'manual-file');
-  });
-  document.getElementById('input-stock-v37')?.addEventListener('change', (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (f) loadStockV37FirmwareFile(f);
-  });
-  const sdz = document.getElementById('stock-v37-drop');
-  if (sdz) {
-    sdz.addEventListener('dragover', (e) => { e.preventDefault(); sdz.classList.add('is-dragover'); });
-    sdz.addEventListener('dragleave', () => sdz.classList.remove('is-dragover'));
-    sdz.addEventListener('drop', (e) => {
-      e.preventDefault();
-      sdz.classList.remove('is-dragover');
-      const f = e.dataTransfer?.files?.[0];
-      if (f) loadStockV37FirmwareFile(f);
-    });
-  }
-  document.getElementById('btn-build-pure-l1')?.addEventListener('click', runInBrowserPureL1Patch);
-  document.getElementById('btn-dl-built-l1')?.addEventListener('click', () => {
-    if (state.patchBuildResult?.bytes) {
-      downloadBytes(state.patchBuildResult.bytes, 'S5M2_V38.BIN');
-      showToast('已下载本地生成的纯 L1 固件 S5M2_V38.BIN');
-    }
-  });
-  document.getElementById('btn-flash-built-l1')?.addEventListener('click', () => writeSelectedFirmware());
-
-  const onFile = async (f) => {
-    if (!f) return;
-    const buf = new Uint8Array(await f.arrayBuffer());
-    state.localFwBytes = buf;
-    state.localFwParsed = parseUpd(buf, f.name);
-    renderApp();
-  };
-  document.getElementById('fw-input')?.addEventListener('change', (e) => onFile(e.target.files?.[0]));
-  const dz = document.getElementById('fw-drop');
-  if (dz) {
-    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('is-dragover'); });
-    dz.addEventListener('dragleave', () => dz.classList.remove('is-dragover'));
-    dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('is-dragover'); onFile(e.dataTransfer?.files?.[0]); });
-  }
 }
 
 // ---- Stage View 4: Binary & LMET v1 Inspector ----
@@ -4307,16 +5178,134 @@ function renderInspectorStage(container, animCls) {
 // =========================================================================
 function renderInspector() {
   const pane = document.getElementById('inspector-pane');
-  if (state.view === 'market') renderMarketInspector(pane);
+  if (state.view === 'start') renderStartInspector(pane);
+  else if (state.view === 'market') renderMarketInspector(pane);
   else if (state.view === 'preview') renderPreviewInspector(pane);
   else if (state.view === 'sd') renderSdInspector(pane);
   else if (state.view === 'firmware') renderFirmwareInspector(pane);
   else renderBinaryInspectorPane(pane);
 }
 
+function renderStartInspector(pane) {
+  const prog = getWizardProgress();
+  const caps = getBrowserCapabilities();
+  const isRealSd = state.device.channel === 'real-sd' && Boolean(state.realRootHandle);
+  const fw = state.localFwParsed;
+  const fwOk = Boolean(fw && fw.valid && fw.versionOk && fw.bootChainOk);
+  const stepIdx = state.wizard.activeStep;
+
+  pane.innerHTML = `
+    <div class="insp-head">
+      <h2>纯净机身装机清单</h2>
+      <button class="icon-btn insp-close-mobile" id="insp-close-btn" type="button" aria-label="关闭"><svg class="ic"><use href="#ic-close"/></svg></button>
+    </div>
+
+    <div class="insp-scroll insp-enter">
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <h4 class="insp-block-title" style="margin:0;">6 步总体进度</h4>
+          <span class="mono ${prog.allDone ? 'tone-ok' : 'tone-accent'}" style="font-weight:700;">${prog.completedCount} / ${prog.totalSteps}</span>
+        </div>
+        <div class="wizard-insp-list">
+          ${prog.steps.map((st, idx) => `
+            <button class="wiz-insp-row ${idx === stepIdx ? 'is-active' : ''} ${st.done ? 'is-done' : ''}" data-insp-wiz="${idx}" type="button">
+              <span class="wiz-insp-dot">${st.done ? '✓' : st.num}</span>
+              <span class="wiz-insp-text">
+                <strong>${esc(st.short)}</strong>
+                <span class="muted">${esc(st.statusLabel)}</span>
+              </span>
+              <svg class="ic muted" aria-hidden="true"><use href="#ic-right"/></svg>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="insp-block">
+        <h4 class="insp-block-title">实时硬件与产物就绪状态</h4>
+        <div class="gate-row">
+          <div>
+            <div>真实 SD 卡</div>
+            <div class="mono muted" style="font-size:11px;">${isRealSd ? esc(state.realRootHandle.name) : '未挂载（点击下方按钮选择）'}</div>
+          </div>
+          <span class="status-dot-tag ${isRealSd ? 'is-ok' : 'is-muted'}">${isRealSd ? '已挂载' : '待挂载'}</span>
+        </div>
+        <div class="gate-row">
+          <div>
+            <div>出厂校准备份</div>
+            <div class="muted" style="font-size:11px;">${state.safety.calibrationBackup?.completed ? esc((state.safety.calibrationBackup.areas || []).join(' / ') || 'EEPROM') : 'ROM BACKUP 或 WebUSB'}</div>
+          </div>
+          <span class="status-dot-tag ${state.safety.calibrationBackup?.completed ? 'is-ok' : 'is-warn'}">${state.safety.calibrationBackup?.completed ? '已备份' : '未备份'}</span>
+        </div>
+        <div class="gate-row">
+          <div>
+            <div>V3.7 密钥 / 原厂包</div>
+            <div class="muted" style="font-size:11px;">仅驻留内存 · 绝不上传</div>
+          </div>
+          <span class="status-dot-tag ${(state.patchKeyBytes && state.stockV37Bytes) ? 'is-ok' : ((state.patchKeyBytes || state.stockV37Bytes) ? 'is-info' : 'is-muted')}">
+            ${state.patchKeyBytes ? '密钥✓' : '密钥-'} / ${state.stockV37Bytes ? 'V3.7✓' : 'V3.7-'}
+          </span>
+        </div>
+        <div class="gate-row">
+          <div>
+            <div>V3.80 底座固件</div>
+            <div class="mono muted" style="font-size:11px;">${fwOk ? `/${esc(fw.filename)} · 0x${esc(fw.calcCrc32 || '')}` : '尚未生成或导入'}</div>
+          </div>
+          <span class="status-dot-tag ${fwOk ? 'is-ok' : 'is-muted'}">${fwOk ? '门禁通过' : '待构建'}</span>
+        </div>
+        <div class="gate-row">
+          <div>
+            <div>USB 服务模式跳签</div>
+            <div class="muted" style="font-size:11px;">${caps.webUsb ? 'WebUSB 04DA:2370 就绪' : '需 Chrome / Edge'}</div>
+          </div>
+          <span class="status-dot-tag ${state.usbUnlockResult?.unlocked ? 'is-ok' : 'is-muted'}">${state.usbUnlockResult?.unlocked ? '0x0001' : '待跳签'}</span>
+        </div>
+      </div>
+
+      <div class="insp-block">
+        <h4 class="insp-block-title">安全救砖底线</h4>
+        <div class="fw-meta-note" style="font-size:12px;">
+          <div>• <strong>保持原厂 01_loader1</strong>：不改写引导链。</div>
+          <div>• <strong>开机按住 Playback</strong>：随时熔断跳过 SD 加载。</div>
+          <div>• <strong>拔卡即原厂</strong>：移除 SD 卡立即恢复出厂系统。</div>
+          <div>• <strong>MC8223.upd</strong>：独立 FAT32 卡可逐字节盲刷还原 NAND。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="insp-footer">
+      <button class="btn-secondary btn-sm btn-full" id="wiz-insp-mount-sd" type="button">
+        <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+        <span>${isRealSd ? `已挂载：${esc(state.realRootHandle.name)}（切换）` : '挂载真实 SD 卡目录'}</span>
+      </button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-ghost btn-full" id="wiz-insp-reset" type="button">重置向导进度</button>
+        <button class="btn-secondary btn-sm btn-full" id="wiz-insp-goto-market" type="button">前往插件市场</button>
+      </div>
+    </div>
+  `;
+
+  pane.querySelector('#insp-close-btn')?.addEventListener('click', closeMobileInspector);
+  pane.querySelectorAll('[data-insp-wiz]').forEach(btn => btn.addEventListener('click', () => {
+    closeMobileInspector();
+    setWizardStep(Number(btn.dataset.inspWiz));
+  }));
+  pane.querySelector('#wiz-insp-mount-sd')?.addEventListener('click', mountRealSdDirect);
+  pane.querySelector('#wiz-insp-goto-market')?.addEventListener('click', () => {
+    patchWizard({ alreadyHasBase: true, dismissedLanding: true });
+    navigate('market');
+  });
+  pane.querySelector('#wiz-insp-reset')?.addEventListener('click', () => {
+    state.wizard = resetWizardState();
+    showToast('已重置向导勾选进度（已归档的校准备份记录不受影响）');
+    state.shouldAnimateStage = false;
+    renderApp();
+  });
+}
+
 function renderPreviewInspector(pane) {
   const enabledList = getPreviewEnabledIds();
   const enabledIds = new Set(enabledList);
+  const connected = isRealHardwareChannel();
 
   pane.innerHTML = `
     <div class="insp-head">
@@ -4333,11 +5322,13 @@ function renderPreviewInspector(pane) {
               市场批选 (${state.batchIds.size})
             </button>
           ` : ''}
-          <button class="preset-pill-btn ${!state.previewCustomIds ? 'is-active' : ''}" data-prev-bundle="card" type="button">
-            当前卡上 (${state.device.installed.filter(x => x.enabled).length})
-          </button>
+          ${connected ? `
+            <button class="preset-pill-btn ${!state.previewCustomIds ? 'is-active' : ''}" data-prev-bundle="card" type="button">
+              当前已连 SD 卡 (${state.device.installed.filter(x => x.enabled).length})
+            </button>
+          ` : ''}
           ${Object.entries(PREVIEW_BUNDLES).map(([k, b]) => `
-            <button class="preset-pill-btn ${state.activePresetTag === k ? 'is-active' : ''}" data-prev-bundle="${k}" type="button">
+            <button class="preset-pill-btn ${(state.activePresetTag === k || (!connected && !state.previewCustomIds && k === 'cinema')) ? 'is-active' : ''}" data-prev-bundle="${k}" type="button">
               ${esc(b.label)} (${b.ids.length})
             </button>
           `).join('')}
@@ -4408,7 +5399,11 @@ function renderPreviewInspector(pane) {
 
     <div class="insp-footer">
       <button class="btn-primary btn-full" id="prev-commit-sd" type="button" ${enabledList.length ? '' : 'disabled'}>
-        将当前勾选的 ${enabledList.length} 枚插件批量写入 SD 卡
+        ${connected ? `将当前勾选的 ${enabledList.length} 枚插件批量写入 SD 卡` : `连接 SD 卡 / Wi-Fi 并写入这 ${enabledList.length} 枚插件`}
+      </button>
+      <button class="btn-secondary btn-sm btn-full" id="prev-export-zip" type="button" ${enabledList.length ? '' : 'disabled'}>
+        <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+        <span>打包离线 LUMIX-SD.zip (${enabledList.length} 枚)</span>
       </button>
     </div>
   `;
@@ -4491,20 +5486,25 @@ function renderPreviewInspector(pane) {
   pane.querySelector('#prev-commit-sd')?.addEventListener('click', () => {
     installBatchPlugins(enabledList.filter(id => lookupPlugin(id)));
   });
+  pane.querySelector('#prev-export-zip')?.addEventListener('click', () => {
+    exportSdZipBundle(enabledList.filter(id => lookupPlugin(id)));
+  });
 }
 
 function renderMarketInspector(pane) {
   const p = lookupPlugin(state.selectedPluginId) || PLUGIN_CATALOG[0];
   const dev = state.device;
-  const abi = dev.core.present ? dev.core.abiVer : 0;
+  const connected = isRealHardwareChannel();
+  const latestCore = getLatestCore();
+  const abi = connected ? (dev.core.present ? dev.core.abiVer : 0) : latestCore.abiVer;
   const compat = resolvePluginCompatibility(p, abi, dev.fwCaps);
-  const inst = getInstalled(p.id);
+  const inst = connected ? getInstalled(p.id) : null;
   const pickedVer = p.versions[state.pickedVersionIdx] || compat.bestVersion || p.versions[0];
   const pickedCompat = abi >= pickedVer.minAbi && (pickedVer.maxAbi === 0 || abi <= pickedVer.maxAbi);
   const iconId = getPluginIcon(p);
   const localOv = state.localLmdOverrides.get(p.id);
   const canDownloadReal = hasRealPluginBinary(p);
-  const realBlockedNeedsLocal = isRealHardwareChannel() && !canDownloadReal;
+  const realBlockedNeedsLocal = !canDownloadReal;
 
   pane.innerHTML = `
     <div class="insp-head">
@@ -4585,7 +5585,7 @@ function renderMarketInspector(pane) {
       </div>
 
       <div class="insp-block">
-        <h4 class="insp-block-title">版本选择（当前 Core：${abi ? `ABI v${abi}` : '未安装'}）</h4>
+        <h4 class="insp-block-title">版本选择（${connected ? `当前 Core：${abi ? `ABI v${abi}` : '未安装'}` : `参考最新 Core ABI v${latestCore.abiVer}`}）</h4>
         ${p.versions.map((v, idx) => {
           const ok = abi >= v.minAbi && (v.maxAbi === 0 || abi <= v.maxAbi);
           const isCur = inst && inst.ver === v.ver;
@@ -4594,7 +5594,7 @@ function renderMarketInspector(pane) {
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <span class="mono" style="font-weight:700;">v${esc(v.ver)} · ABI v${v.minAbi}${v.maxAbi ? '..v' + v.maxAbi : '+'}</span>
                 <span class="status-dot-tag ${isCur ? 'is-ok' : (ok ? 'is-info' : 'is-warn')}">
-                  ${isCur ? '当前已装' : (ok ? '兼容当前 Core' : `需 Core v${v.minAbi}`)}
+                  ${isCur ? '当前已装' : (connected ? (ok ? '兼容当前 Core' : `需 Core v${v.minAbi}`) : (ok ? `适配 ABI v${v.minAbi}+` : `历史旧版`))}
                 </span>
               </div>
               <span style="font-size:var(--text-meta);color:var(--muted);">${esc(v.notes)}</span>
@@ -4626,11 +5626,13 @@ function renderMarketInspector(pane) {
         </label>
       ` : `
         <button class="btn-primary btn-full" id="insp-install-btn" type="button">
-          ${pickedCompat
-            ? (inst && inst.ver === pickedVer.ver
-              ? `${isWifiMode() ? '经 Wi-Fi 重推并写卡' : '重写入'} ${p.filename} v${pickedVer.ver}`
-              : `${isWifiMode() ? '经 Wi-Fi 推送并写卡' : (isUsbMode() ? '经 USB 写入' : '写入 SD 卡')} ${p.filename} v${pickedVer.ver}`)
-            : `连同 Core ABI v${getLatestCore().abiVer} 一并升级并安装`}
+          ${!connected
+            ? `连接 SD 卡 / Wi-Fi 并写入 ${p.filename} v${pickedVer.ver}`
+            : (pickedCompat
+              ? (inst && inst.ver === pickedVer.ver
+                ? `${isWifiMode() ? '经 Wi-Fi 重推并写卡' : '重写入'} ${p.filename} v${pickedVer.ver}`
+                : `${isWifiMode() ? '经 Wi-Fi 推送并写卡' : (isUsbMode() ? '经 USB 写入' : '写入 SD 卡')} ${p.filename} v${pickedVer.ver}`)
+              : `连同 Core ABI v${latestCore.abiVer} 一并升级并安装`)}
         </button>
       `}
       <div style="display:flex;gap:8px;">
@@ -4691,6 +5693,57 @@ function renderMarketInspector(pane) {
 
 function renderSdInspector(pane) {
   const dev = state.device;
+  if (!isRealHardwareChannel()) {
+    pane.innerHTML = `
+      <div class="insp-head">
+        <h2>SD 卡目录与格式规范</h2>
+        <button class="icon-btn insp-close-mobile" id="insp-close-btn" type="button" aria-label="关闭"><svg class="ic"><use href="#ic-close"/></svg></button>
+      </div>
+      <div class="insp-scroll insp-enter">
+        <div>
+          <h4 class="insp-block-title" style="margin:0 0 8px;">标准 /LUMIX/ 目录结构</h4>
+          <pre class="code-view" style="border-radius:var(--rad-sm);border:1px solid var(--border);">/LUMIX/
+├── LUMEN.LMD      # Core ABI v15
+├── WIFISRV.ELF    # Wi-Fi 守护(可选)
+├── UD_A / UD_B    # A/B 设置备份
+└── MODS/
+    ├── LIST.TXT   # 拓扑加载清单
+    └── *.LMD      # L3 热加载插件</pre>
+        </div>
+        <div class="insp-block">
+          <h4 class="insp-block-title">文件系统与卡槽须知</h4>
+          <div class="gate-row">
+            <div><div>完整插件生态</div><div class="muted" style="font-size:11.5px;">S5M2 原厂拒认 4 GiB exFAT</div></div>
+            <span class="status-dot-tag is-ok">64 GiB+ exFAT</span>
+          </div>
+          <div class="gate-row">
+            <div><div>盲刷救砖卡</div><div class="muted" style="font-size:11.5px;">单卡仅放官方 MC8223.upd</div></div>
+            <span class="status-dot-tag is-info">FAT32</span>
+          </div>
+          <div class="gate-row">
+            <div><div>双卡槽加载顺序</div><div class="muted" style="font-size:11.5px;">卡槽 1 无 Core 自动回退卡槽 2</div></div>
+            <span class="status-dot-tag is-muted">SD1 → SD2</span>
+          </div>
+          <div class="gate-row">
+            <div><div>物理熔断与恢复</div><div class="muted" style="font-size:11.5px;">开机按住 Playback 跳过；拔卡即原厂</div></div>
+            <span class="status-dot-tag is-ok">零侵入</span>
+          </div>
+        </div>
+      </div>
+      <div class="insp-footer">
+        <button class="btn-primary btn-full" id="sd-insp-mount" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+          <span>挂载真实 SD 卡目录</span>
+        </button>
+        <button class="btn-secondary btn-sm btn-full" id="sd-insp-conn" type="button">打开全部连接通道引导</button>
+      </div>
+    `;
+    pane.querySelector('#insp-close-btn')?.addEventListener('click', closeMobileInspector);
+    pane.querySelector('#sd-insp-mount')?.addEventListener('click', mountRealSdDirect);
+    pane.querySelector('#sd-insp-conn')?.addEventListener('click', openConnModal);
+    return;
+  }
+
   const listTxt = serializeListTxt(dev.installed) || '# 暂无插件\n';
 
   const expectedAux = [];
@@ -4805,7 +5858,7 @@ function renderFirmwareInspector(pane) {
   const loader1Ok = fw ? (isLocal ? Boolean(fw.loader1Ok) : true) : false;
   const emptyBootOk = fw ? (isLocal ? Boolean(fw.emptyBootPartsOk) : true) : false;
   const isRec = Boolean(fw && (fw.isRecovery || fw.isRecoveryFile));
-  const isRealCatalogRef = !isLocal && (state.device.channel === 'real-sd' || state.device.channel === 'real-wifi');
+  const isCatalogRef = !isLocal;
 
   pane.innerHTML = `
     <div class="insp-head">
@@ -4874,13 +5927,13 @@ function renderFirmwareInspector(pane) {
         <button class="btn-secondary btn-full" id="insp-fw-need-sd" type="button">
           当前 Wi-Fi 为旧版底座，点此切换通道或升级 WIFISRV
         </button>
-      ` : isRealCatalogRef ? `
+      ` : isCatalogRef ? `
         <button class="btn-primary btn-full" id="insp-fw-goto-local" type="button">
-          前往「本地导入」选取本机 .BIN 文件
+          前往「V3.7 构建」或「导入」准备真实 .BIN
         </button>
       ` : `
         <button class="btn-primary btn-full" id="insp-flash-btn" type="button" ${fw && !blocked && verOk && crcOk && loader1Ok && emptyBootOk ? '' : 'disabled'}>
-          ${isWifiMode() ? '经 Wi-Fi 流式推送' : '写入'} /${fw ? esc(fw.filename) : '固件'} 并回读校验 CRC32
+          ${fw ? `${isWifiMode() ? '经 Wi-Fi 流式推送' : (state.device.channel === 'real-sd' ? '写入真实 SD 卡' : '连接 SD 卡并写入')} /${esc(fw.filename)} 并回读校验 CRC32` : '请先在左侧构建或导入 .BIN 固件'}
         </button>
       `}
     </div>
@@ -4889,7 +5942,7 @@ function renderFirmwareInspector(pane) {
   pane.querySelector('#insp-close-btn')?.addEventListener('click', closeMobileInspector);
   pane.querySelector('#insp-fw-need-sd')?.addEventListener('click', openConnModal);
   pane.querySelector('#insp-fw-goto-local')?.addEventListener('click', () => {
-    state.fwSourceMode = 'local';
+    state.fwSourceMode = 'patch-v37';
     state.shouldAnimateStage = false;
     renderApp();
   });
@@ -4966,6 +6019,7 @@ function renderCmdResults(q) {
   const term = q.trim().toLowerCase();
 
   const actions = [
+    { kind: 'cmd', title: '纯净机身 6 步装机向导（从原厂 S5M2 V3.7 开始）', sub: '备份校准 → 浏览器生成 V3.80 → 写卡 → USB 跳签 → 装插件 → 绑定 Fn', run: () => navigate('start') },
     { kind: 'cmd', title: '查看 GitHub Actions Release 同步状态与发布台账', sub: '最新提交、构建哈希与公开产物', run: () => openSyncModal() },
     { kind: 'cmd', title: '打开 3:2 机内 Lumen 实时交互预览', sub: '预览启用所选插件后的相机画面与 6 套主题', run: () => navigate('preview') },
     { kind: 'cmd', title: '备份机身出厂校准数据 (EEPROM / ROM BACKUP)', sub: '首次刷机前必做：SD 卡 DSC→SD 归档或 WebUSB 0x75 只读备份', run: () => { navigate('firmware'); setTimeout(() => document.getElementById('cal-backup-card')?.scrollIntoView({ behavior: 'smooth' }), 40); } },
@@ -4975,10 +6029,12 @@ function renderCmdResults(q) {
     { kind: 'cmd', title: '运行 WebUSB 跳签协议离线自检 (4/4)', sub: '验证双基线护栏、异常值拦截与单地址白名单', run: () => { navigate('firmware'); setTimeout(runFirmwareUsbSelftest, 50); } },
     { kind: 'cmd', title: '备份 SD 卡 KV 配置与 CORE.LOG (ZIP)', sub: '打包 UD_A.BIN、UD_B.BIN、LIST.TXT 与 CORE.LOG', run: () => backupSdConfigAndLogs() },
     { kind: 'cmd', title: '导出离线 SD 卡包 LUMIX-SD.zip', sub: '全浏览器通用的真实 .LMD + Core + LIST.TXT 卡包', run: () => exportSdZipBundle(state.batchIds.size ? state.batchIds : state.device.installed.filter(x => x.enabled).map(x => x.id)) },
-    { kind: 'cmd', title: '连接真实 SD 卡 / USB / 切换演示场景', sub: '设备与通道中心', run: () => openConnModal() },
+    { kind: 'cmd', title: '连接真实 SD 卡 / Wi-Fi / USB（查看全部通道引导）', sub: '设备连接与操作向导中心', run: () => openConnModal() },
     { kind: 'cmd', title: '切换亮色 / 深色工作室主题', sub: '外观设置', run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark') },
     { kind: 'cmd', title: '前往 SD 卡与启动队列', sub: '管理 LIST.TXT 与 LumenCore', run: () => navigate('sd') },
     { kind: 'cmd', title: '前往 SD 固件刷写工作台', sub: '检验 .BIN / MC8223.upd', run: () => navigate('firmware') },
+    { kind: 'cmd', title: '打开 GitHub 主仓库 (LumenIO/lumen)', sub: '固件底座、SDK 与全部官方插件源码', run: () => window.open(LUMEN_GITHUB_URL, '_blank', 'noopener,noreferrer') },
+    { kind: 'cmd', title: '打开 GitHub 网页工作台仓库 (LumenIO/lumen-studio)', sub: 'Lumen Studio 浏览器端源码与发布页', run: () => window.open(STUDIO_GITHUB_URL, '_blank', 'noopener,noreferrer') },
     { kind: 'cmd', title: '前往 LMET v1 二进制规范与检测器', sub: '实时解析 .LMD 与 C 结构体', run: () => navigate('inspector') },
   ];
 
@@ -5179,6 +6235,19 @@ function openSyncModal() {
   const localOnlyPlugins = PLUGIN_CATALOG.filter(p => !p.distPath && !p.downloadUrl);
 
   body.innerHTML = `
+    <div class="sync-repo-bar">
+      <a class="btn-secondary btn-sm" href="${LUMEN_GITHUB_URL}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+        <svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>
+        <span>Lumen 主仓库 ↗</span>
+      </a>
+      <a class="btn-secondary btn-sm" href="${LUMEN_GITHUB_URL}/releases" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+        <span>全部 Releases ↗</span>
+      </a>
+      <a class="btn-secondary btn-sm" href="${STUDIO_GITHUB_URL}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+        <span>Lumen Studio 仓库 ↗</span>
+      </a>
+    </div>
+
     <div class="sd-core-grid">
       <div class="kv-pair">
         <span class="kv-k">同步版本 / 提交</span>
@@ -5332,22 +6401,92 @@ function openConnModal() {
   const caps = getBrowserCapabilities();
   const savedHost = localStorage.getItem('lumen.studio.wifi.host') || state.device.wifiState?.host || '192.168.54.1:8765';
   const savedPin = localStorage.getItem('lumen.studio.wifi.pin') || state.device.wifiState?.token || '123456';
+  const wizProg = getWizardProgress();
+  const connected = isRealHardwareChannel();
 
   body.innerHTML = `
+    ${connected ? `
+      <div class="banner-strip is-ok" style="margin:0;">
+        <div class="banner-left">
+          <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-check"/></svg>
+          <div>
+            <strong>当前已连接：${esc(state.device.driveLabel)}</strong>
+            <div class="mono muted" style="font-size:11.5px;">${esc(state.device.core.detectSource)}</div>
+          </div>
+        </div>
+        <button class="btn-secondary btn-sm" id="m-disconnect-hw" type="button">断开连接</button>
+      </div>
+    ` : ''}
+
+    <!-- Entry 0: Clean Stock Camera Body (Never Flashed) -->
     <div>
-      <div class="insp-block-title" style="margin-bottom:8px;">真实硬件直连通道</div>
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div class="wifi-form-card ${state.device.channel === 'real-wifi' ? 'is-active' : ''}">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
-              <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-wifi"/></svg>
-              <span>Wi-Fi 无线直连 · WIFISRV.ELF (AP 热点 / STA 局域网)</span>
+      <div class="insp-block-title" style="margin-bottom:8px;">首次使用 · 纯净原厂 DC-S5M2 机身（未刷过 Lumen）</div>
+      <div class="conn-guide-card is-highlight">
+        <div class="conn-guide-head">
+          <div class="conn-guide-title">
+            <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-compass"/></svg>
+            <strong>纯净原厂机身 · 6 步装机向导</strong>
+          </div>
+          <span class="status-dot-tag ${wizProg.allDone ? 'is-ok' : 'is-info'}">${wizProg.allDone ? '已完成' : `已完 ${wizProg.completedCount}/${wizProg.totalSteps} 步`}</span>
+        </div>
+        <p class="conn-guide-desc">
+          适用于尚未刷入 V3.80 底座的原厂机身：手把手引导 <strong>核对官方 V3.7 → 备份一机一密出厂校准 → 浏览器生成 S5M2_V38.BIN → 写卡校验 → USB 跳签刷机 → 部署插件并绑定 Fn 菜单</strong>。
+        </p>
+        <div class="conn-guide-actions">
+          <button class="btn-primary btn-sm" id="m-open-clean-wizard" type="button">
+            <span>${wizProg.completedCount > 0 ? '继续纯净机身 6 步向导 →' : '从第 1 步开始装机向导 →'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Real Hardware Channels with Dedicated Guidance -->
+    <div>
+      <div class="insp-block-title" style="margin-bottom:8px;">真实硬件接入通道（每项均含前置条件与操作引导）</div>
+      <div class="conn-guide-list">
+        <!-- Real Entry 1: SD Card Directory Direct Read/Write -->
+        <div class="conn-guide-card ${state.device.channel === 'real-sd' ? 'is-active' : ''}">
+          <div class="conn-guide-head">
+            <div class="conn-guide-title">
+              <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-card"/></svg>
+              <strong>1. SD 卡目录直写（读卡器 / 电脑卡槽 · 最推荐）</strong>
             </div>
-            <span class="status-dot-tag ${caps.isHttps ? 'is-warn' : 'is-ok'}">${caps.isHttps ? 'HTTPS 需放行 HTTP' : 'CORS 直连'}</span>
+            <span class="status-dot-tag ${caps.fsAccess ? 'is-ok' : 'is-warn'}">${caps.fsAccess ? 'Chrome / Edge 就绪' : '需 Chrome / Edge'}</span>
           </div>
-          <div class="muted" style="font-size:var(--text-meta);line-height:1.5;">
-            支持机内 <strong>AP 热点 (<span class="mono">192.168.54.1:8765</span>)</strong> 与 <strong>STA 路由器模式（填相机屏幕显示的局域网 IP:8765）</strong>：ABI v15 遥测、SD 清点、插件热推写卡、更新 Core/WIFISRV 及 256 KiB 流式推送本地 .BIN 固件。
+          <div class="conn-guide-meta">适用：写 <span class="mono">S5M2_V38.BIN</span> 固件、首次部署 <span class="mono">/LUMIX/</span>、批量安装删除插件、扫描 <span class="mono">ROM BACKUP</span>、备份 <span class="mono">UD_A/UD_B</span></div>
+          <ol class="conn-guide-steps">
+            <li>将 SD 卡插入电脑读卡器（完整插件推荐 <strong>64 GiB+ exFAT SDXC</strong>；刷机前请先在机身格式化）。</li>
+            <li>点下方「选择 SD 卡根目录」，在弹窗中选中 SD 卡<strong>最顶层目录</strong>（能看到 <span class="mono">DCIM</span> 或 <span class="mono">LUMIX</span>）并允许读写。</li>
+            <li>每次写入均自动执行 <strong>4 MiB 流式写入 + 逐字节 CRC32 回读校验</strong>，写完安全弹出插回卡槽 1。</li>
+          </ol>
+          <div class="conn-guide-actions">
+            <button class="btn-primary btn-sm" id="m-real-sd" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-card"/></svg>
+              <span>${state.device.channel === 'real-sd' ? `更换 SD 卡目录 (${esc(state.realRootHandle?.name || '')})` : '选择 SD 卡根目录'}</span>
+            </button>
+            <button class="btn-secondary btn-sm" id="m-offline-zip" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+              <span>非 Chrome？导出离线 LUMIX-SD.zip</span>
+            </button>
           </div>
+        </div>
+
+        <!-- Real Entry 2: Wi-Fi Direct (WIFISRV.ELF AP / STA) -->
+        <div class="conn-guide-card ${state.device.channel === 'real-wifi' ? 'is-active' : ''}">
+          <div class="conn-guide-head">
+            <div class="conn-guide-title">
+              <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-wifi"/></svg>
+              <strong>2. Wi-Fi 无线直连（WIFISRV.ELF · 免拔卡全功能）</strong>
+            </div>
+            <span class="status-dot-tag ${caps.isHttps ? 'is-warn' : 'is-ok'}">${caps.isHttps ? 'HTTPS 需放行本地 HTTP' : 'CORS 局域网直连'}</span>
+          </div>
+          <div class="conn-guide-meta">前置：已刷含 <span class="mono">lumen_shmboot</span> 的全功能底座，且卡上已放 <span class="mono">/LUMIX/LUMEN.LMD</span> 与 <span class="mono">/LUMIX/WIFISRV.ELF</span></div>
+          <ol class="conn-guide-steps">
+            <li>在相机呼出 <strong>Lumen → 扩展 → Wi-Fi 调试服务</strong>，选择 <strong>相机热点 (AP)</strong> 或 <strong>连接 Wi-Fi (STA)</strong> 并启动服务。</li>
+            <li><strong>AP 模式</strong>：电脑连接相机屏幕显示的热点，地址保持 <span class="mono">192.168.54.1:8765</span>；<strong>STA 模式</strong>：连同一路由器，填入相机屏幕显示的局域网 <span class="mono">IP:8765</span>。</li>
+            <li>输入屏幕上的 <strong>6 位 PIN 码</strong>点击连接，即可免拔卡热推/写卡、管理 SD 与 256 KiB 流式推送本地 <span class="mono">.BIN</span>。</li>
+          </ol>
+          ${caps.isHttps ? `<div class="conn-guide-tip">HTTPS 站点访问局域网 HTTP 相机地址时，如被浏览器拦截，请在地址栏左侧「网站设置」放行<strong>不安全内容 / 本地网络访问</strong>，或克隆仓库本地运行 <span class="mono">python3 -m http.server</span> 访问。</div>` : ''}
           <div class="wifi-inputs">
             <input class="inline-input mono" id="wifi-host-in" type="text" value="${esc(savedHost)}" placeholder="192.168.54.1:8765" aria-label="相机 Wi-Fi 地址">
             <input class="inline-input mono" id="wifi-pin-in" type="text" value="${esc(savedPin)}" placeholder="6 位 PIN" aria-label="6 位 PIN">
@@ -5355,60 +6494,80 @@ function openConnModal() {
           </div>
         </div>
 
-        <button class="channel-card ${state.device.channel === 'real-sd' ? 'is-active' : ''}" id="m-real-sd" type="button">
-          <div>
-            <div style="font-weight:600;">挂载真实 SD 卡目录（File System Access API）</div>
-            <div class="muted" style="font-size:var(--text-meta);">支持读写全部插件、LUMEN.LMD 与本地 170.9 MB .BIN / MC8223.upd 固件（写后强制回读）</div>
-          </div>
-          <span class="status-dot-tag ${caps.fsAccess ? 'is-ok' : 'is-muted'}">${caps.fsAccess ? '支持' : '需 Chrome'}</span>
-        </button>
-
-        <div>
-          <button class="channel-card" id="m-real-webusb-unlock" type="button">
-            <div>
-              <div style="font-weight:600;">USB 服务模式双基线跳签 · WebUSB (04DA:2370)</div>
-              <div class="muted" style="font-size:var(--text-meta);">[Playback] + [AF-ON] 开机直连；macOS 免驱，Windows 附带一键 WinUSB 驱动包</div>
+        <!-- Real Entry 3: WebUSB Service Mode (04DA:2370) -->
+        <div class="conn-guide-card">
+          <div class="conn-guide-head">
+            <div class="conn-guide-title">
+              <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-key"/></svg>
+              <strong>3. USB 服务模式 · WebUSB (04DA:2370)</strong>
             </div>
-            <span class="status-dot-tag ${caps.webUsb ? 'is-ok' : 'is-muted'}">${caps.webUsb ? '支持' : '需 Chrome'}</span>
-          </button>
-          <div class="conn-driver-bar">
-            <span>Windows 10/11 首次跳签需安装 WinUSB + GUID 配置</span>
-            <button class="btn-secondary btn-sm" id="m-dl-win-driver" type="button">
-              <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
-              <span>下载 Windows 驱动包 (.zip)</span>
-            </button>
+            <span class="status-dot-tag ${caps.webUsb ? 'is-ok' : 'is-warn'}">${caps.webUsb ? (caps.platform === 'macos' ? 'macOS 免驱就绪' : caps.platform === 'windows' ? 'Windows 需装 WinUSB' : 'Chrome / Edge 就绪') : '需 Chrome / Edge'}</span>
+          </div>
+          <div class="conn-guide-meta">适用：<strong>纯净机身首刷必用</strong>——只读备份 EEPROM 校准、20 ms 秒读 V3.7 密钥、双基线写入 <span class="mono">0x0001</span> 跳签</div>
+          <ol class="conn-guide-steps">
+            <li>相机<strong>拔线关机</strong>，确认当前为官方 V3.7 且电池电量 ≥ 80%。</li>
+            <li>按住机背 <strong>[Playback] + [AF-ON]</strong> 同时开机约 <strong>2 秒</strong>松手，再用 USB-C 数据线直连电脑（枚举为 <span class="mono">04DA:2370</span>；若屏幕弹出普通 USB 选项说明未进服务模式）。</li>
+            <li><strong>驱动要求</strong>：macOS 免驱直连；Windows 10/11 需先运行下方一键 WinUSB 驱动包；Linux 需安装 <span class="mono">udev</span> 规则。</li>
+          </ol>
+          <div class="conn-guide-actions">
+            <button class="btn-secondary btn-sm" id="m-usb-goto-cal" type="button">去备份校准 (Step 2)</button>
+            <button class="btn-secondary btn-sm" id="m-usb-goto-key" type="button">去读密钥与构建 (Step 3)</button>
+            <button class="btn-primary btn-sm" id="m-usb-goto-unlock" type="button">去执行跳签 (Step 5)</button>
+            ${caps.platform === 'linux' ? `
+              <button class="btn-ghost" id="m-dl-linux-udev" type="button">下载 Linux udev 规则</button>
+            ` : `
+              <button class="btn-ghost" id="m-dl-win-driver" type="button">
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                <span>下载 Windows 驱动包 (.zip)</span>
+              </button>
+            `}
           </div>
         </div>
 
-        <button class="channel-card ${state.device.channel === 'real-cdc' ? 'is-active' : ''}" id="m-real-cdc" type="button">
-          <div>
-            <div style="font-weight:600;">USB 串口直连 · CDC-ACM (04DA:FFFE / WebSerial)</div>
-            <div class="muted" style="font-size:var(--text-meta);">需相机开启 USBCDC.LMD；严格白名单读取 LYR5/DKLG 与 RAM 热推</div>
-          </div>
-          <span class="status-dot-tag ${caps.webSerial ? 'is-ok' : 'is-muted'}">${caps.webSerial ? '支持' : '需 Chrome'}</span>
-        </button>
-      </div>
-    </div>
-
-    <div>
-      <div class="insp-block-title" style="margin-bottom:8px;">即时交互演示场景（无需真机即可体验版本适配）</div>
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        ${Object.values(DEMO_PROFILES).map(prof => `
-          <button class="channel-card ${state.device.id === prof.id ? 'is-active' : ''}" data-demo="${prof.id}" type="button">
-            <div>
-              <div style="font-weight:600;">${esc(prof.label)}</div>
-              <div class="muted" style="font-size:var(--text-meta);">${esc(prof.bodyFw)} · ${prof.core.present ? `Core ABI v${prof.core.abiVer}` : '空白卡'}</div>
+        <!-- Real Entry 4: WebSerial CDC-ACM (04DA:FFFE) -->
+        <div class="conn-guide-card ${state.device.channel === 'real-cdc' ? 'is-active' : ''}">
+          <div class="conn-guide-head">
+            <div class="conn-guide-title">
+              <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-usb"/></svg>
+              <strong>4. USB 调试串口 · WebSerial CDC-ACM (04DA:FFFE)</strong>
             </div>
-            ${state.device.id === prof.id ? '<span class="status-dot-tag is-ok">当前</span>' : ''}
-          </button>
-        `).join('')}
+            <span class="status-dot-tag ${caps.webSerial ? 'is-ok' : 'is-warn'}">${caps.webSerial ? 'Chrome / Edge 就绪' : '需 Chrome / Edge'}</span>
+          </div>
+          <div class="conn-guide-meta">前置：已刷 Lumen 底座，且 SD 卡 <span class="mono">/LUMIX/MODS/LIST.TXT</span> 已启用 <span class="mono">USBCDC.LMD</span>（面向插件开发与 RAM 免拔卡热推）</div>
+          <ol class="conn-guide-steps">
+            <li>相机开机进入 <strong>Lumen → 扩展 → USB 调试与热推</strong>，启用串口调试（需免拔卡 RAM 热推时开启 <span class="mono">WRITE_EN</span>）。</li>
+            <li>用 USB-C 数据线直连电脑（识别为串口 <span class="mono">04DA:FFFE</span>；Windows 驱动包内已附 <span class="mono">lumen_s5m2_cdc.inf</span>）。</li>
+            <li>点击下方「连接 USB 串口」选择对应端口，严格白名单读取 <span class="mono">LYR5 / DKLG</span> 遥测并支持 RAM 热推。</li>
+          </ol>
+          <div class="conn-guide-actions">
+            <button class="btn-secondary btn-sm" id="m-real-cdc" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-usb"/></svg>
+              <span>连接 USB 串口 (04DA:FFFE)</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
     <div class="conn-risk-note">
-      <strong>风险提示：</strong>刷写固件与改写机身内存存在真实变砖风险，操作后果须自行承担。首次刷入前请务必先在「固件刷写」页备份出厂校准数据（EEPROM）并备好官方 <span class="mono">MC8223.upd</span> 救砖卡。
+      <strong>风险提示：</strong>刷写固件与改写机身内存存在真实变砖风险，操作后果须自行承担。首次刷入前请务必先完成出厂校准数据（EEPROM）备份，并另备一张 FAT32 官方 <span class="mono">MC8223.upd</span> 盲刷救砖卡。
     </div>
   `;
+
+  body.querySelector('#m-disconnect-hw')?.addEventListener('click', () => {
+    modal.close();
+    disconnectRealHardware();
+  });
+
+  body.querySelector('#m-open-clean-wizard')?.addEventListener('click', () => {
+    modal.close();
+    navigate('start');
+  });
+
+  body.querySelector('#m-offline-zip')?.addEventListener('click', () => {
+    modal.close();
+    exportSdZipBundle(BLANK_SD_PRESETS.all_round.ids);
+  });
 
   body.querySelector('#m-real-wifi')?.addEventListener('click', async () => {
     const host = body.querySelector('#wifi-host-in')?.value.trim() || '192.168.54.1:8765';
@@ -5419,63 +6578,79 @@ function openConnModal() {
         localStorage.setItem('lumen.studio.wifi.pin', pin);
       } catch {}
       showToast(`正在连接 Wi-Fi ${host}…`);
-      const connected = await connectWifiDevServer(host, pin);
+      const connectedDev = await connectWifiDevServer(host, pin);
       state.realRootHandle = null;
-      state.device = connected;
+      state.device = connectedDev;
       state.listDirty = false;
-      if (typeof connected.wifiState?.themeId === 'number' && connected.wifiState.themeId >= 0 && connected.wifiState.themeId <= 5) {
-        state.camThemeId = connected.wifiState.themeId;
+      if (typeof connectedDev.wifiState?.themeId === 'number' && connectedDev.wifiState.themeId >= 0 && connectedDev.wifiState.themeId <= 5) {
+        state.camThemeId = connectedDev.wifiState.themeId;
       }
       modal.close();
-      showToast(`Wi-Fi 实机已连接：Core ABI v${connected.core.abiVer}${connected.wifiState?.supportsFirmwareRootBin ? ' · 全功能对等' : ''}`);
+      showToast(`Wi-Fi 实机已连接：Core ABI v${connectedDev.core.abiVer}${connectedDev.wifiState?.supportsFirmwareRootBin ? ' · 全功能对等' : ''}`);
       renderApp();
     } catch (err) {
       showToast(err.message || 'Wi-Fi 连接失败');
     }
   });
 
-  body.querySelector('#m-real-webusb-unlock')?.addEventListener('click', () => {
+  body.querySelector('#m-usb-goto-cal')?.addEventListener('click', () => {
     modal.close();
-    navigate('firmware');
+    state.calMode = 'webusb';
+    navigate('start');
+    setWizardStep(1);
+  });
+  body.querySelector('#m-usb-goto-key')?.addEventListener('click', () => {
+    modal.close();
+    state.wizardFwMode = 'patch-v37';
+    state.patchKeyMode = 'webusb';
+    navigate('start');
+    setWizardStep(2);
+  });
+  body.querySelector('#m-usb-goto-unlock')?.addEventListener('click', () => {
+    modal.close();
+    navigate('start');
+    setWizardStep(4);
   });
   body.querySelector('#m-dl-win-driver')?.addEventListener('click', downloadWindowsDriverKit);
+  body.querySelector('#m-dl-linux-udev')?.addEventListener('click', downloadLinuxUdevRule);
 
-  body.querySelector('#m-real-sd').addEventListener('click', async () => {
-    try {
-      const scanned = await openRealSdDirectory();
-      state.realRootHandle = scanned.rootHandle;
-      state.device = scanned;
-      state.listDirty = false;
-      // Feed every real /LUMIX/MODS/*.LMD binary directly into LumenCoreVM so the preview
-      // dynamically renders the user's exact SD card plugins (including custom third-party ones)!
-      let vmLoaded = 0;
-      for (const it of (scanned.installed || [])) {
-        if (it.rawBytes && it.valid) {
-          try {
-            registerLiveLmdBinary(it.rawBytes, `${it.id}.LMD`, { isCustom: !lookupPlugin(it.id) });
-            vmLoaded++;
-          } catch {}
-        }
-      }
-      modal.close();
-      showToast(`已挂载 ${scanned.rootHandle.name}${vmLoaded ? ` · 已读取 ${vmLoaded} 枚卡上插件` : ''}`);
-      renderApp();
-    } catch (err) {
-      if (err.name !== 'AbortError') showToast(err.message || '打开目录失败');
-    }
+  body.querySelector('#m-real-sd')?.addEventListener('click', async () => {
+    modal.close();
+    await mountRealSdDirect();
   });
 
-  body.querySelector('#m-real-cdc').addEventListener('click', async () => {
+  body.querySelector('#m-real-cdc')?.addEventListener('click', async () => {
     try {
       const conn = await connectWebSerialCdc();
       state.webSerialConn = conn;
-      const base = clone(DEMO_PROFILES.usb_cdc_live);
+      state.realRootHandle = null;
+      const base = createEmptyDevice();
       base.id = 'real-cdc';
       base.channel = 'real-cdc';
+      base.label = 'USB CDC-ACM 实机 (04DA:FFFE)';
       base.driveLabel = `USB CDC-ACM (04DA:FFFE · ${conn.discovery.writeEn ? '热推已解锁' : '只读'})`;
-      base.core.abiVer = conn.discovery.abiVer;
-      base.core.targetFw = conn.discovery.fwVer;
-      base.core.detectSource = `WebSerial 实测 LYR5 (abi=${conn.discovery.abiVer})`;
+      base.bodyFw = `DC-S5M2 (${conn.discovery.fwVer || '0x0374'})`;
+      base.usbState = {
+        vidPid: '04DA:FFFE',
+        mode: conn.discovery.writeEn ? 'CDC + RAM 热推 (WRITE_EN=1)' : 'CDC 只读遥测 (WRITE_EN=0)',
+        lyrePa: '0x4035A0000',
+        stagePa: '0x4035C0000',
+        stageCap: 262144,
+        activeDrive: 'SD',
+        hotActive: false,
+      };
+      base.core = {
+        present: Boolean(conn.discovery.abiVer),
+        filename: 'LUMEN.LMD',
+        version: CORE_RELEASES.find(c => c.abiVer === conn.discovery.abiVer)?.version || `ABI v${conn.discovery.abiVer}`,
+        abiVer: conn.discovery.abiVer || 0,
+        targetFw: conn.discovery.fwVer || '0x0374',
+        crc32: '',
+        size: 0,
+        commit: '',
+        detectSource: `WebSerial 实测 LYR5 (abi=${conn.discovery.abiVer})`,
+        coreLog: '',
+      };
       state.device = base;
       state.listDirty = false;
       modal.close();
@@ -5485,15 +6660,6 @@ function openConnModal() {
       if (err.name !== 'AbortError') showToast(err.message || 'USB 串口连接失败');
     }
   });
-
-  body.querySelectorAll('[data-demo]').forEach(btn => btn.addEventListener('click', () => {
-    state.realRootHandle = null;
-    state.device = clone(DEMO_PROFILES[btn.dataset.demo]);
-    state.listDirty = false;
-    modal.close();
-    showToast(`已切换：${state.device.label}`);
-    renderApp();
-  }));
 
   modal.showModal();
 }
@@ -5512,7 +6678,12 @@ async function boot() {
   await loadStudioRegistryData();
 
   const hashView = location.hash.replace(/^#\/?/, '');
-  if (VALID_VIEWS.includes(hashView)) state.view = hashView;
+  if (VALID_VIEWS.includes(hashView)) {
+    state.view = hashView;
+  } else if (shouldAutoOpenCleanBodyWizard({ hash: hashView, safety: state.safety, wizard: state.wizard })) {
+    state.view = 'start';
+    history.replaceState(null, '', '#/start');
+  }
 
   window.addEventListener('hashchange', () => {
     const v = location.hash.replace(/^#\/?/, '');

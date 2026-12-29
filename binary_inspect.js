@@ -675,7 +675,7 @@ async function readFileText(dirHandle, name) {
 
 export async function openRealSdDirectory() {
   if (!('showDirectoryPicker' in window)) {
-    throw new Error('当前浏览器不支持 File System Access API（请使用 Chrome / Edge 桌面版，或使用下方模拟模式 / 离线 ZIP 导出）。');
+    throw new Error('当前浏览器不支持 File System Access API（请使用 Chrome / Edge 桌面版，或改用「导出离线 LUMIX-SD.zip」手动拷卡）。');
   }
   const rootHandle = await window.showDirectoryPicker({ id: 'lumen-sd-card', mode: 'readwrite' });
   return scanRealSdDirectory(rootHandle);
@@ -1172,7 +1172,7 @@ const CDC_FORBIDDEN = ['write_rom', 'write_fix', 'write_adj', 'write_ow', 'eb ',
 
 export async function connectWebSerialCdc() {
   if (!('serial' in navigator)) {
-    throw new Error('当前浏览器不支持 WebSerial API（请使用 Chrome / Edge 桌面版，或切换到「模拟 USB CDC 直连」体验协议流程）。');
+    throw new Error('当前浏览器不支持 WebSerial API（请使用 Chrome / Edge 桌面版连接开启 USBCDC.LMD 的相机）。');
   }
   const port = await navigator.serial.requestPort({
     filters: [{ usbVendorId: 0x04DA, usbProductId: 0xFFFE }],
@@ -2739,4 +2739,155 @@ export function resetFirstFlashPrompt({ clearBackup = false } = {}, storage) {
     cur.calibrationBackup = defaultSafetyState().calibrationBackup;
   }
   return saveSafetyState(cur, storage);
+}
+
+// =========================================================================
+// CLEAN-BODY (STOCK S5M2) 6-STEP ONBOARDING WIZARD STATE & EVALUATOR
+// =========================================================================
+export const WIZARD_STORAGE_KEY = 'lumen.studio.wizard.v1';
+
+export const CLEAN_BODY_STEPS = [
+  { id: 'prep',   num: 1, short: '核对 V3.7',   title: '核对原厂 V3.7 与准备条件' },
+  { id: 'backup', num: 2, short: '备份校准',    title: '备份机身出厂校准数据 (EEPROM)' },
+  { id: 'build',  num: 3, short: '生成底座',    title: '构建或导入 V3.80 底座固件' },
+  { id: 'write',  num: 4, short: '固件写卡',    title: '将 S5M2_V38.BIN 写入 SD 卡根目录' },
+  { id: 'flash',  num: 5, short: '跳签刷机',    title: 'USB 跳签并机内刷入 V3.80 底座' },
+  { id: 'deploy', num: 6, short: '装插件启航',  title: '部署 SD 运行时与机内绑定 Lumen 菜单' },
+];
+
+export function defaultWizardState() {
+  return {
+    version: 1,
+    activeStep: 0,
+    dismissedLanding: false,
+    alreadyHasBase: false,
+    prepV37Checked: false,
+    prepGearChecked: false,
+    prepRiskChecked: false,
+    backupSkipped: false,
+    firmwareCopiedManual: false,
+    cameraFlashedV38: false,
+    sdRuntimeDeployed: false,
+    completedAt: null,
+  };
+}
+
+export function loadWizardState(storage) {
+  const base = defaultWizardState();
+  const st = resolveStorage(storage);
+  if (!st) return base;
+  try {
+    const raw = st.getItem(WIZARD_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return base;
+    const step = Number.isInteger(parsed.activeStep)
+      ? Math.max(0, Math.min(CLEAN_BODY_STEPS.length - 1, parsed.activeStep))
+      : 0;
+    return {
+      ...base,
+      ...parsed,
+      activeStep: step,
+      dismissedLanding: Boolean(parsed.dismissedLanding),
+      alreadyHasBase: Boolean(parsed.alreadyHasBase),
+      prepV37Checked: Boolean(parsed.prepV37Checked),
+      prepGearChecked: Boolean(parsed.prepGearChecked),
+      prepRiskChecked: Boolean(parsed.prepRiskChecked),
+      backupSkipped: Boolean(parsed.backupSkipped),
+      firmwareCopiedManual: Boolean(parsed.firmwareCopiedManual),
+      cameraFlashedV38: Boolean(parsed.cameraFlashedV38),
+      sdRuntimeDeployed: Boolean(parsed.sdRuntimeDeployed),
+      completedAt: parsed.completedAt ? String(parsed.completedAt) : null,
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function saveWizardState(nextState, storage) {
+  const st = resolveStorage(storage);
+  if (!st) return nextState;
+  try {
+    st.setItem(WIZARD_STORAGE_KEY, JSON.stringify(nextState));
+  } catch {}
+  return nextState;
+}
+
+export function resetWizardState(storage) {
+  return saveWizardState(defaultWizardState(), storage);
+}
+
+export function evaluateCleanBodyProgress(wizardState, ctx = {}) {
+  const w = { ...defaultWizardState(), ...(wizardState || {}) };
+  const calBackedUp = Boolean(ctx.calBackedUp);
+  const firmwareReady = Boolean(ctx.firmwareReady);
+  const firmwareOnRealSd = Boolean(ctx.firmwareOnRealSd);
+  const usbUnlocked = Boolean(ctx.usbUnlocked);
+  const coreOnRealSd = Boolean(ctx.coreOnRealSd);
+
+  const step1Done = Boolean(w.prepV37Checked && w.prepGearChecked && w.prepRiskChecked);
+  const step2Done = Boolean(calBackedUp || w.backupSkipped);
+  const step3Done = Boolean(firmwareReady || firmwareOnRealSd || w.firmwareCopiedManual || w.cameraFlashedV38);
+  const step4Done = Boolean(firmwareOnRealSd || w.firmwareCopiedManual || w.cameraFlashedV38);
+  const step5Done = Boolean(w.cameraFlashedV38);
+  const step6Done = Boolean(w.sdRuntimeDeployed || (w.cameraFlashedV38 && coreOnRealSd) || w.completedAt);
+
+  const statuses = [
+    {
+      ...CLEAN_BODY_STEPS[0],
+      done: step1Done,
+      tone: step1Done ? 'ok' : 'muted',
+      statusLabel: step1Done ? '准备就绪' : '待确认',
+    },
+    {
+      ...CLEAN_BODY_STEPS[1],
+      done: step2Done,
+      tone: calBackedUp ? 'ok' : (w.backupSkipped ? 'warn' : 'muted'),
+      statusLabel: calBackedUp ? '已备份' : (w.backupSkipped ? '已跳过' : '强烈建议'),
+    },
+    {
+      ...CLEAN_BODY_STEPS[2],
+      done: step3Done,
+      tone: step3Done ? 'ok' : 'muted',
+      statusLabel: firmwareReady ? '已生成/验真' : (step3Done ? '已完成' : '待准备'),
+    },
+    {
+      ...CLEAN_BODY_STEPS[3],
+      done: step4Done,
+      tone: step4Done ? 'ok' : 'muted',
+      statusLabel: firmwareOnRealSd ? '卡上已就绪' : (w.firmwareCopiedManual || w.cameraFlashedV38 ? '已确认写卡' : '待写入 SD'),
+    },
+    {
+      ...CLEAN_BODY_STEPS[4],
+      done: step5Done,
+      tone: step5Done ? 'ok' : (usbUnlocked ? 'info' : 'muted'),
+      statusLabel: step5Done ? '已刷入 V3.80' : (usbUnlocked ? '已跳签，待机内点更新' : '待跳签刷入'),
+    },
+    {
+      ...CLEAN_BODY_STEPS[5],
+      done: step6Done,
+      tone: step6Done ? 'ok' : 'muted',
+      statusLabel: step6Done ? '已部署启航' : (coreOnRealSd ? '卡上已有 Core' : '待部署插件'),
+    },
+  ];
+
+  const completedCount = statuses.filter(s => s.done).length;
+  const firstIncomplete = statuses.findIndex(s => !s.done);
+  return {
+    steps: statuses,
+    completedCount,
+    totalSteps: statuses.length,
+    allDone: completedCount === statuses.length,
+    recommendedStep: firstIncomplete === -1 ? statuses.length - 1 : firstIncomplete,
+  };
+}
+
+export function shouldAutoOpenCleanBodyWizard({ hash = '', safety = null, wizard = null } = {}) {
+  const cleanHash = String(hash || '').replace(/^#\/?/, '').trim();
+  if (cleanHash) return false;
+  const s = safety || defaultSafetyState();
+  const w = wizard || defaultWizardState();
+  if (s.hasFlashedBefore) return false;
+  if (w.dismissedLanding || w.alreadyHasBase || w.completedAt) return false;
+  return true;
 }

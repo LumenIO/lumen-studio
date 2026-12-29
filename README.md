@@ -11,7 +11,7 @@
 python3 -m http.server 4174 --bind 127.0.0.1
 ```
 
-页面自带 4 个即时交互演示场景（ABI v15 全功能 SD 卡、旧版 ABI v11 SD 卡、USB CDC `04DA:FFFE` 热推直连、空白卡装机），同时在 Chrome / Edge 桌面端支持**真实打开本地 SD 卡目录**（File System Access API）与**真实 WebSerial CDC-ACM 握手**，并支持拖入任意真实 `.LMD` / `.BIN` / `.upd` 文件执行离线二进制解析。
+页面提供**纯净原厂 DC-S5M2 6 步装机向导**（`#/start`）与全部真实硬件通道引导，在 Chrome / Edge 桌面端原生支持**真实 SD 卡目录读写**（File System Access API）、**Wi-Fi 无线直连**（`WIFISRV.ELF`）、**WebUSB `04DA:2370` 校准备份/秒读密钥/双基线跳签**与**WebSerial CDC-ACM `04DA:FFFE` 串口握手**；Safari / Firefox / 移动端可使用**离线 `LUMIX-SD.zip` 导出**，并支持拖入任意真实 `.LMD` / `.BIN` / `.upd` 文件执行离线二进制解析。
 
 ---
 
@@ -78,7 +78,7 @@ python3 -m http.server 4174 --bind 127.0.0.1
 
 ## 四、文件结构
 
-- [index.html](index.html) — 3 栏原生桌面级 SPA 入口（探索插件 / 机内预览 / 已装与队列 / SD 固件刷写 / 二进制检测）
+- [index.html](index.html) — 3 栏原生桌面级 SPA 入口（纯净机身 6 步装机向导 `#/start` / 探索插件 / 机内预览 / 已装与队列 / SD 固件刷写 / 二进制检测）
 - [styles.css](styles.css) & [lumen_screen.css](lumen_screen.css) — 工作台样式 + 1:1 复刻自 `docs/01-specs/design/` 的实机 960×640 `cqw` 界面样式与 OpenVG 图标（使用宿主系统无衬线字体渲染，不随仓库分发商业字库）
 - [lumen_vm.js](lumen_vm.js) — 浏览器端纯 JS AArch64 整数沙箱虚拟机（`LumenCoreVM`），直接运行真实 `.LMD` 机器码并拦截 `osd_register_page`、`osd_mount`、`osd_register_hud`、`osd_register_overlay`、`ps_mgr->register_style` 与实时 `get_item()`/`on_action()` 回调
 - [extracted_hooks.js](extracted_hooks.js) — 由 `node tools/extract_lumen_hooks.mjs` 通过 `LumenCoreVM` 从 22 枚真实 `.LMD` 二进制自动提取的 Core ABI v15 菜单/钩子快照（零硬编码）
