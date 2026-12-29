@@ -846,6 +846,22 @@ export async function scanRealSdDirectory(rootHandle) {
     break;
   }
 
+  // 3b. Scan SD root for camera ROM BACKUP (DSC->SD) EEPROM calibration .TXT files
+  const romBackupFiles = [];
+  for await (const [name, handle] of rootHandle.entries()) {
+    if (handle.kind !== 'file') continue;
+    const upper = name.toUpperCase();
+    if (!upper.endsWith('.TXT')) continue;
+    const file = await handle.getFile();
+    if (file.size < 256 || file.size > 4 * 1024 * 1024) continue;
+    const probeTxt = td.decode(new Uint8Array(await file.slice(0, 256).arrayBuffer()));
+    if (!probeTxt.includes('EEPROM DATA INFORMATION')) continue;
+    const fullTxt = td.decode(new Uint8Array(await file.arrayBuffer()));
+    const parsed = parseRomBackupTxt(fullTxt, name);
+    if (parsed.valid) romBackupFiles.push(parsed);
+  }
+  romBackupFiles.sort((a, b) => a.filename.localeCompare(b.filename));
+
   // 4. KV & Auxiliary files
   const auxPresent = [];
   let kvBackup = null;
@@ -877,6 +893,7 @@ export async function scanRealSdDirectory(rootHandle) {
     fwCaps: coreInfo.abiVer >= 15 ? ['FOCUSPLUS_8SLOT', 'USBSSD_NATIVE', 'WIFI_SHMBOOT', 'EXT_TIER2'] : ['FOCUSPLUS_8SLOT'],
     core: coreInfo,
     sdFirmware,
+    romBackupFiles,
     kvBackup,
     auxPresent,
     installed,
@@ -2009,7 +2026,7 @@ function withUsbTimeout(promise, timeoutMs, label) {
   return Promise.race([promise, timeout]).finally(() => { if (timer) clearTimeout(timer); });
 }
 
-export async function runWebUsbSigUnlock({ mode = 'check', onLog = () => {} } = {}) {
+async function withWebUsbServiceLink(onLog, fn) {
   if (typeof navigator === 'undefined' || !('usb' in navigator)) {
     throw new Error('当前浏览器不支持 WebUSB API（请在 Windows / macOS / Linux 上使用 Chrome 或 Edge 桌面版）。');
   }
@@ -2042,7 +2059,7 @@ export async function runWebUsbSigUnlock({ mode = 'check', onLog = () => {} } = 
     }
     await device.claimInterface(0);
     claimed = true;
-    onLog(`已连接 WebUSB 服务模式：${device.productName || 'Panasonic LUMIX'} (04DA:2370 · Vendor Class 0xFF)`);
+    onLog?.(`已连接 WebUSB 服务模式：${device.productName || 'Panasonic LUMIX'} (04DA:2370 · Vendor Class 0xFF)`);
 
     const link = {
       async ctrl(idx) {
@@ -2085,7 +2102,7 @@ export async function runWebUsbSigUnlock({ mode = 'check', onLog = () => {} } = 
     };
 
     await link.drain();
-    return await runSvcSigUnlockSession(link, { mode, delayMs: 2, onLog });
+    return await fn(link);
   } catch (err) {
     if (err.name === 'SecurityError' || err.name === 'NetworkError' || /Access denied|Unable to claim|LIBUSB_ERROR_ACCESS/i.test(err.message || '')) {
       if (platform === 'windows') {
@@ -2106,6 +2123,10 @@ export async function runWebUsbSigUnlock({ mode = 'check', onLog = () => {} } = 
     }
     try { await device.close(); } catch {}
   }
+}
+
+export async function runWebUsbSigUnlock({ mode = 'check', onLog = () => {} } = {}) {
+  return withWebUsbServiceLink(onLog, (link) => runSvcSigUnlockSession(link, { mode, delayMs: 2, onLog }));
 }
 
 // Offline 1:1 protocol self-test (mirrors `tools/recovery/s5m2_sig_unlock.py --selftest`)
@@ -2221,4 +2242,445 @@ export async function buildDriverKitZip({ fetchText } = {}) {
     });
   }
   return buildZipArchive(entries);
+}
+
+// =========================================================================
+// CALIBRATION DATA (EEPROM) BACKUP ENGINE
+//   1. Hardware-verified 0x75 strict read-only DRAM windows (docs/67 & tools/probes/eeprom_dump.sh)
+//   2. Camera ROM BACKUP (DSC->SD) S5M2*.TXT parser & verifier (docs/40 & tools/re/eeprom_parse.py)
+//   3. Browser localStorage first-flash & calibration backup state tracker
+// =========================================================================
+export const CALIBRATION_WINDOWS = [
+  {
+    id: 'adj',
+    area: 'ADJUST',
+    name: 'ADJUST 出厂校准区',
+    filename: 'eeprom_adj.bin',
+    physHex: '0x4_0F850000',
+    startIndex: 0x07C28000,
+    halfwords: 65536,
+    bytes: 131072,
+    defaultOn: true,
+    desc: '传感器、白平衡、对焦出厂校准常数与机身序列号（核心必保，128 KB）',
+  },
+  {
+    id: 'fix',
+    area: 'FIX',
+    name: 'FIX 固定参数区',
+    filename: 'eeprom_fix.bin',
+    physHex: '0x4_0F870000',
+    startIndex: 0x07C38000,
+    halfwords: 65536,
+    bytes: 131072,
+    defaultOn: true,
+    desc: '机身固定参数表与升级验签策略位 (+0x1801A)（核心必保，128 KB）',
+  },
+  {
+    id: 'ow',
+    area: 'OW',
+    name: 'OW 用户设置区',
+    filename: 'eeprom_ow.bin',
+    physHex: '0x4_0F810000',
+    startIndex: 0x07C08000,
+    halfwords: 65536,
+    bytes: 131072,
+    defaultOn: false,
+    desc: '用户自定义设置、照片格调与持久化参数（128 KB）',
+  },
+  {
+    id: 'temp',
+    area: 'TEMP',
+    name: 'TEMP 临时校准窗',
+    filename: 'eeprom_temp.bin',
+    physHex: '0x4_15D5A1B0',
+    startIndex: 0x0AEAD0D8,
+    halfwords: 4096,
+    bytes: 8192,
+    defaultOn: false,
+    desc: '运行期临时校准数据窗口（8 KB）',
+  },
+];
+
+// Parse Panasonic ROM BACKUP (DSC->SD) EEPROM hex text (S5M2A/F/U/K/X.TXT & S1m2*.TXT)
+export function parseRomBackupTxt(text, filename = 'S5M2A.TXT') {
+  const src = String(text || '');
+  if (!src.includes('EEPROM DATA INFORMATION')) {
+    return { valid: false, filename, error: `${filename} 缺少 EEPROM DATA INFORMATION 标识头` };
+  }
+  const hdr = {};
+  const out = [];
+  let rowCount = 0;
+  let tokenWidth = 2;
+
+  for (const rawLine of src.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#@')) {
+      const m = line.match(/^#@(\d+):([^:]*):\s*([^:]+?)\s*:\s*(.*)$/);
+      if (m) hdr[m[3].trim().toUpperCase()] = m[4].trim();
+      continue;
+    }
+    const hm = line.match(/^H([0-9a-fA-F]+)\s+(.*)$/);
+    if (!hm) continue;
+    rowCount++;
+    const tokens = hm[2].trim().replace(/,\s*$/, '').split(',');
+    for (const rawTok of tokens) {
+      const tok = rawTok.trim();
+      if (!tok) continue;
+      if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) {
+        return { valid: false, filename, error: `${filename} 含非法十六进制数据: ${tok}` };
+      }
+      const val = parseInt(tok, 16);
+      if (tok.length > 2) {
+        tokenWidth = 4;
+        out.push((val >> 8) & 0xFF, val & 0xFF);
+      } else {
+        out.push(val & 0xFF);
+      }
+    }
+  }
+
+  if (!out.length) {
+    return { valid: false, filename, error: `${filename} 未解析到任何 EEPROM 数据行` };
+  }
+
+  const bytes = new Uint8Array(out);
+  let nonZero = 0;
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] !== 0) nonZero++;
+
+  const areaRaw = hdr['AREA'] || filename.replace(/\.TXT$/i, '').toUpperCase();
+  const areaNorm = areaRaw.replace(/\s+ONLY$/i, '').replace(/\s+/g, '_').toUpperCase();
+  const sizeDeclRaw = hdr['DATA  SIZE'] || hdr['DATA SIZE'] || '';
+  const sizeMatch = sizeDeclRaw.match(/0x([0-9a-fA-F]+)/i);
+  const declaredSize = sizeMatch ? parseInt(sizeMatch[1], 16) : null;
+  const sizeOk = declaredSize === null
+    ? true
+    : (bytes.length === declaredSize || bytes.length === declaredSize * 2);
+
+  return {
+    valid: true,
+    filename: String(filename),
+    area: areaNorm,
+    areaRaw,
+    type: hdr['TYPE'] || 'ROM',
+    startAddress: hdr['START ADDRESS'] || '—',
+    declaredSize,
+    sizeOk,
+    tokenWidth,
+    rowCount,
+    size: bytes.length,
+    nonZero,
+    nonZeroPct: Number(((nonZero / bytes.length) * 100).toFixed(2)),
+    crc32: hex32(crc32(bytes)),
+    bytes,
+    rawText: src,
+  };
+}
+
+// Strictly read-only 0x75 calibration dump session with V3.7 baseline guard + resumable progress
+export async function runCalibrationDumpSession(link, {
+  regionIds = ['adj', 'fix'],
+  resumeMap = new Map(), // regionId -> { bytes: Uint8Array, doneHalfwords: number }
+  delayMs = 2,
+  sleepFn = (ms) => new Promise(r => setTimeout(r, ms)),
+  signal = null,
+  onLog = () => {},
+  onProgress = () => {},
+} = {}) {
+  const selected = CALIBRATION_WINDOWS.filter(w => regionIds.includes(w.id));
+  if (!selected.length) throw new Error('请至少选择一个要备份的校准区域');
+
+  // Mandatory V3.7 RTOS code baseline verification before reading any DRAM window
+  const lo = await svcReadHalfStrict(link, SVC_RTOS_INSN_INDEX, delayMs, sleepFn);
+  const hi = await svcReadHalfStrict(link, SVC_RTOS_INSN_INDEX + 1, delayMs, sleepFn);
+  const insn = new Uint8Array([lo & 0xFF, (lo >> 8) & 0xFF, hi & 0xFF, (hi >> 8) & 0xFF]);
+  const insnHex = hexBytes(insn, 0, 4);
+  if (!insn.every((b, i) => b === SVC_RTOS_INSN_EXPECT[i])) {
+    throw new Error(`安全拦截：V3.7 代码位基线不符（实读 ${insnHex}，预期 e0 00 00 54），拒绝盲读其他固件版本的 DRAM 窗口`);
+  }
+  onLog(`V3.7 基线校验通过 (0x41D1EE8B4 = ${insnHex}) · 严格只读 0x75 模式（零写入）`);
+
+  const totalHalfwords = selected.reduce((s, w) => s + w.halfwords, 0);
+  let completedHalfwordsBefore = 0;
+  for (const w of selected) {
+    const prev = resumeMap.get(w.id);
+    if (prev) completedHalfwordsBefore += Math.min(prev.doneHalfwords || 0, w.halfwords);
+  }
+
+  const results = [];
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let sessionReadHalfwords = 0;
+
+  for (const win of selected) {
+    const prev = resumeMap.get(win.id);
+    const buf = (prev?.bytes instanceof Uint8Array && prev.bytes.length === win.bytes)
+      ? prev.bytes
+      : new Uint8Array(win.bytes);
+    let done = Math.min(prev?.doneHalfwords || 0, win.halfwords);
+
+    if (done === win.halfwords) {
+      onLog(`[已缓存] ${win.name} (${formatBytes(win.bytes)}) 已完成，跳过重复读取`);
+    } else {
+      onLog(`开始只读 ${win.name} @ ${win.physHex} (${done > 0 ? `从第 ${done}/${win.halfwords} 半字续读` : `${win.halfwords} 半字 = ${formatBytes(win.bytes)}`})…`);
+      let lastReport = 0;
+      for (let i = done; i < win.halfwords; i++) {
+        if (signal?.aborted) {
+          resumeMap.set(win.id, { bytes: buf, doneHalfwords: i });
+          const err = new Error(`用户已暂停备份（已保存 ${win.name} 断点 ${formatBytes(i * 2)} / ${formatBytes(win.bytes)}）`);
+          err.aborted = true;
+          err.pausedRegion = win.id;
+          err.doneHalfwords = i;
+          throw err;
+        }
+        let val;
+        try {
+          val = await svcReadHalfStrict(link, (win.startIndex + i) >>> 0, delayMs, sleepFn);
+        } catch (readErr) {
+          resumeMap.set(win.id, { bytes: buf, doneHalfwords: i });
+          const e = new Error(
+            `${win.name} 在 ${formatBytes(i * 2)} / ${formatBytes(win.bytes)} 处中断：${readErr.message}。` +
+            '已保留断点缓冲；请重新插拔 USB 数据线后点击「从断点继续读取」（不会丢失已读进度）。'
+          );
+          e.resumable = true;
+          e.pausedRegion = win.id;
+          e.doneHalfwords = i;
+          throw e;
+        }
+        buf[i * 2] = val & 0xFF;
+        buf[i * 2 + 1] = (val >> 8) & 0xFF;
+        sessionReadHalfwords++;
+
+        if ((i & 0x3F) === 0x3F || i === win.halfwords - 1) {
+          resumeMap.set(win.id, { bytes: buf, doneHalfwords: i + 1 });
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (i === win.halfwords - 1 || now - lastReport >= 250) {
+            lastReport = now;
+            const globalDone = completedHalfwordsBefore + sessionReadHalfwords;
+            const dtSec = Math.max((now - t0) / 1000, 0.001);
+            const bps = (sessionReadHalfwords * 2) / dtSec;
+            const remBytes = Math.max(0, (totalHalfwords - globalDone) * 2);
+            const etaSec = bps > 1 ? Math.round(remBytes / bps) : 0;
+            onProgress({
+              regionId: win.id,
+              regionName: win.name,
+              regionDoneBytes: (i + 1) * 2,
+              regionTotalBytes: win.bytes,
+              globalDoneBytes: globalDone * 2,
+              globalTotalBytes: totalHalfwords * 2,
+              pct: Math.min(100, Math.round((globalDone / totalHalfwords) * 100)),
+              bps,
+              etaSec,
+            });
+          }
+        }
+      }
+      onLog(`[OK] ${win.name} 读取完毕 (${formatBytes(win.bytes)} · CRC32=0x${hex32(crc32(buf))})`);
+    }
+
+    let nonZero = 0;
+    for (let k = 0; k < buf.length; k++) if (buf[k] !== 0) nonZero++;
+    results.push({
+      id: win.id,
+      area: win.area,
+      name: win.name,
+      filename: win.filename,
+      physHex: win.physHex,
+      size: buf.length,
+      nonZero,
+      nonZeroPct: Number(((nonZero / buf.length) * 100).toFixed(2)),
+      crc32: hex32(crc32(buf)),
+      sha256: await sha256Hex(buf),
+      bytes: buf,
+    });
+  }
+
+  return { ok: true, insnHex, regions: results };
+}
+
+export async function runWebUsbCalibrationDump(opts = {}) {
+  return withWebUsbServiceLink(opts.onLog, (link) => runCalibrationDumpSession(link, { ...opts, delayMs: 2 }));
+}
+
+// Package WebUSB EEPROM dumps or ROM BACKUP TXT files into a verifiable offline ZIP archive
+export async function buildCalibrationBackupZip({
+  source = 'rom-backup', // 'webusb-0x75' | 'rom-backup-sd' | 'rom-backup-files'
+  regions = [],          // [{ area, filename, bytes, physHex?, crc32?, sha256?, nonZero?, nonZeroPct? }]
+  rawTxtFiles = [],      // [{ filename, rawText }]
+} = {}) {
+  if (!regions.length && !rawTxtFiles.length) {
+    throw new Error('没有可打包的校准数据文件');
+  }
+  const entries = [];
+  const manifestFiles = [];
+  const shaLines = [];
+
+  for (const r of rawTxtFiles) {
+    const rawBytes = te.encode(r.rawText);
+    const sha = await sha256Hex(rawBytes);
+    const c = hex32(crc32(rawBytes));
+    const p = `raw/${r.filename}`;
+    entries.push({ path: p, data: rawBytes });
+    shaLines.push(`${sha}  ${p}`);
+    manifestFiles.push({ path: p, kind: 'rom-backup-txt', size: rawBytes.length, crc32: c, sha256: sha });
+  }
+
+  for (const reg of regions) {
+    const sha = reg.sha256 || await sha256Hex(reg.bytes);
+    const c = reg.crc32 || hex32(crc32(reg.bytes));
+    const fname = reg.filename || `eeprom_${String(reg.area || 'data').toLowerCase()}.bin`;
+    const p = `bin/${fname}`;
+    entries.push({ path: p, data: reg.bytes });
+    shaLines.push(`${sha}  ${p}`);
+    manifestFiles.push({
+      path: p,
+      kind: 'eeprom-bin',
+      area: reg.area || 'UNKNOWN',
+      phys: reg.physHex || null,
+      size: reg.bytes.length,
+      non_zero_bytes: reg.nonZero ?? null,
+      non_zero_pct: reg.nonZeroPct ?? null,
+      crc32: c,
+      sha256: sha,
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const manifest = {
+    schema: 'lumen-calibration-backup-v1',
+    created_at: nowIso,
+    camera_family: 'Panasonic LUMIX DC-S5M2 (MC8223)',
+    source,
+    privacy_warning: 'CONTAINS UNIQUE CAMERA SERIAL NUMBER AND FACTORY CALIBRATION DATA. DO NOT UPLOAD OR SHARE PUBLICLY.',
+    files: manifestFiles,
+  };
+  const readmeTxt = [
+    'Lumen Studio · LUMIX S5M2 出厂校准数据 (EEPROM) 离线备份包',
+    '================================================================',
+    `备份时间: ${nowIso}`,
+    `备份方式: ${source}`,
+    '',
+    '【重要隐私与安全提醒】',
+    '1. 本备份包包含该台相机唯一的机身序列号、传感器坏点表与出厂校准常数，',
+    '   请离线妥善保管（建议双份异地备份），严禁上传至公开仓库、网盘或论坛！',
+    '2. raw/*.TXT 为机身 ROM BACKUP (DSC->SD) 原样文本，bin/*.bin 为校验解析后的原始镜像。',
+    '3. 可使用 SHA256SUMS.txt 随时校验备份文件完整性。',
+    '',
+  ].join('\r\n');
+
+  entries.push({ path: 'MANIFEST.json', data: te.encode(JSON.stringify(manifest, null, 2) + '\n') });
+  entries.push({ path: 'SHA256SUMS.txt', data: te.encode(shaLines.join('\n') + '\n') });
+  entries.push({ path: 'README-校准备份说明.txt', data: te.encode(readmeTxt) });
+
+  return {
+    zipBytes: buildZipArchive(entries),
+    manifest,
+    sha256Summary: shaLines[0]?.slice(0, 16) || '',
+    areas: Array.from(new Set(regions.map(r => r.area).filter(Boolean))),
+  };
+}
+
+// =========================================================================
+// BROWSER LOCAL SAFETY & FIRST-FLASH RECORD (localStorage)
+// =========================================================================
+export const SAFETY_STORAGE_KEY = 'lumen.studio.safety.v1';
+
+export function defaultSafetyState() {
+  return {
+    hasFlashedBefore: false,
+    firstFlashAt: null,
+    lastFlashAt: null,
+    flashCount: 0,
+    flashHistory: [],
+    calibrationBackup: {
+      completed: false,
+      method: null,
+      backedUpAt: null,
+      areas: [],
+      sha256Summary: '',
+    },
+    riskAcknowledgedAt: null,
+  };
+}
+
+function resolveStorage(storage) {
+  if (storage) return storage;
+  if (typeof localStorage !== 'undefined') return localStorage;
+  return null;
+}
+
+export function loadSafetyState(storage) {
+  const base = defaultSafetyState();
+  const st = resolveStorage(storage);
+  if (!st) return base;
+  try {
+    const raw = st.getItem(SAFETY_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return base;
+    return {
+      ...base,
+      ...parsed,
+      hasFlashedBefore: Boolean(parsed.hasFlashedBefore),
+      flashCount: Number(parsed.flashCount || 0),
+      flashHistory: Array.isArray(parsed.flashHistory) ? parsed.flashHistory.slice(0, 10) : [],
+      calibrationBackup: {
+        ...base.calibrationBackup,
+        ...(parsed.calibrationBackup && typeof parsed.calibrationBackup === 'object' ? parsed.calibrationBackup : {}),
+        completed: Boolean(parsed.calibrationBackup?.completed),
+        areas: Array.isArray(parsed.calibrationBackup?.areas) ? parsed.calibrationBackup.areas : [],
+      },
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function saveSafetyState(nextState, storage) {
+  const st = resolveStorage(storage);
+  if (!st) return nextState;
+  try {
+    st.setItem(SAFETY_STORAGE_KEY, JSON.stringify(nextState));
+  } catch {}
+  return nextState;
+}
+
+export function recordCalibrationBackup({ method, areas = [], sha256Summary = '' }, storage) {
+  const cur = loadSafetyState(storage);
+  const now = new Date().toISOString();
+  cur.calibrationBackup = {
+    completed: true,
+    method: method || 'unknown',
+    backedUpAt: now,
+    areas: Array.from(new Set(areas)),
+    sha256Summary: String(sha256Summary || ''),
+  };
+  return saveSafetyState(cur, storage);
+}
+
+export function recordFlashEvent({ action = 'firmware-write', target = '' }, storage) {
+  const cur = loadSafetyState(storage);
+  const now = new Date().toISOString();
+  cur.hasFlashedBefore = true;
+  if (!cur.firstFlashAt) cur.firstFlashAt = now;
+  cur.lastFlashAt = now;
+  cur.flashCount = (cur.flashCount || 0) + 1;
+  cur.riskAcknowledgedAt = cur.riskAcknowledgedAt || now;
+  cur.flashHistory = [
+    { at: now, action, target },
+    ...(cur.flashHistory || []),
+  ].slice(0, 10);
+  return saveSafetyState(cur, storage);
+}
+
+export function resetFirstFlashPrompt({ clearBackup = false } = {}, storage) {
+  const cur = loadSafetyState(storage);
+  cur.hasFlashedBefore = false;
+  cur.firstFlashAt = null;
+  cur.lastFlashAt = null;
+  cur.flashCount = 0;
+  cur.flashHistory = [];
+  if (clearBackup) {
+    cur.calibrationBackup = defaultSafetyState().calibrationBackup;
+  }
+  return saveSafetyState(cur, storage);
 }

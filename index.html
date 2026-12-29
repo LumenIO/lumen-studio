@@ -266,6 +266,20 @@
     <div class="modal-body" id="sync-modal-body"></div>
   </dialog>
 
+  <!-- First-Flash Risk Acknowledgement & Calibration Backup Gate Modal -->
+  <dialog class="app-modal" id="safety-gate-modal" aria-labelledby="safety-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h2 id="safety-modal-title">首次刷入前风险提示与校准备份确认</h2>
+        <p id="safety-modal-sub">刷写固件与改写内存存在真实变砖风险，请先确认并备份出厂校准数据</p>
+      </div>
+      <button class="icon-btn" id="safety-modal-close" type="button" aria-label="关闭">
+        <svg class="ic" aria-hidden="true"><use href="#ic-close"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" id="safety-modal-body"></div>
+  </dialog>
+
   <!-- Floating Status Toast -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 </body>

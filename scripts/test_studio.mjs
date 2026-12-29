@@ -22,6 +22,7 @@ import {
 } from '../catalog.js';
 import {
   BinaryUnavailableError,
+  CALIBRATION_WINDOWS,
   DRIVER_KIT_MANIFEST,
   STOCK_LOADER1_H1_V37,
   SVC_EEP_SIG_INDEX,
@@ -30,6 +31,7 @@ import {
   SVC_RTOS_INSN_EXPECT,
   SVC_RTOS_INSN_INDEX,
   backupRealSdConfigAndLogs,
+  buildCalibrationBackupZip,
   buildDriverKitZip,
   buildSvcWriteFrame76,
   buildZipArchive,
@@ -37,8 +39,14 @@ import {
   crc32,
   deleteRealSdFile,
   fetchVerifiedStudioBinary,
+  loadSafetyState,
+  parseRomBackupTxt,
   parseUpd,
+  recordCalibrationBackup,
+  recordFlashEvent,
+  resetFirstFlashPrompt,
   routeAuxFileToSdPath,
+  runCalibrationDumpSession,
   runSvcSigUnlockSelftest,
   runSvcSigUnlockSession,
   scanRealSdDirectory,
@@ -400,6 +408,19 @@ async function testRealSdStreamingAndManagement() {
 
   const updBin = buildSyntheticValidUpd({ fwVersion: 0x0380 });
   await writeRealSdFileWithVerify(root, ['S5M2_V38.BIN'], updBin);
+  const sampleRomTxt = [
+    '###### EEPROM DATA INFORMATION ######',
+    '#@1:02     : AREA          : ADJUST',
+    '#@2:00     : TYPE          : ROM',
+    '#@3:000000 : START ADDRESS : 0x000000h',
+    '#@4:000020 : DATA  SIZE    : 0x000020h',
+    '#####################################',
+    '     L0   L1   L2   L3   L4   L5   L6   L7   L8   L9   La   Lb   Lc   Ld   Le   Lf',
+    'H000 53,35,4d,32,01,02,03,04,00,00,00,00,aa,bb,cc,dd,',
+    'H001 10,20,30,40,00,00,00,00,00,00,00,00,de,ad,be,ef,',
+    '',
+  ].join('\r\n');
+  await writeRealSdFileWithVerify(root, ['S5M2A.TXT'], new TextEncoder().encode(sampleRomTxt));
 
   // 4) Scan real SD directory & full stream-verify firmware
   const scanned = await scanRealSdDirectory(root);
@@ -412,6 +433,10 @@ async function testRealSdStreamingAndManagement() {
   assert.equal(scanned.sdFirmware.loader1Status, 'stock');
   assert.equal(scanned.sdFirmware.loader1Ok, true);
   assert.equal(scanned.sdFirmware.emptyBootPartsOk, true);
+  assert.equal(scanned.romBackupFiles.length, 1);
+  assert.equal(scanned.romBackupFiles[0].area, 'ADJUST');
+  assert.equal(scanned.romBackupFiles[0].size, 32);
+  assert.equal(scanned.romBackupFiles[0].sizeOk, true);
 
   const fwFull = await verifyRealSdFirmwareFull(root, 'S5M2_V38.BIN');
   assert.equal(fwFull.allOk, true);
@@ -446,6 +471,148 @@ function testAuxRouting() {
   assert.throws(() => routeAuxFileToSdPath('SD.DAT', 129024), /SD\.DAT/);
   assert.throws(() => routeAuxFileToSdPath('photo.jpg'), /不支持/);
   console.log('  [PASS] auxiliary file S5M2 SD path routing & SD.DAT guard');
+}
+
+async function testCalibrationBackupAndSafetyState() {
+  // 1) ROM BACKUP parser (both 8-bit S5M2 and 16-bit S1M2 formats) + ZIP builder
+  const s5m2Txt = [
+    '###### EEPROM DATA INFORMATION ######',
+    '#@1:02     : AREA          : ADJUST',
+    '#@2:00     : TYPE          : ROM',
+    '#@3:000000 : START ADDRESS : 0x000000h',
+    '#@4:000010 : DATA  SIZE    : 0x000010h',
+    '#####################################',
+    'H000 53,35,4d,32,01,02,03,04,00,00,00,00,aa,bb,cc,dd,',
+  ].join('\n');
+  const p8 = parseRomBackupTxt(s5m2Txt, 'S5M2A.TXT');
+  assert.equal(p8.valid, true);
+  assert.equal(p8.area, 'ADJUST');
+  assert.equal(p8.size, 16);
+  assert.equal(p8.sizeOk, true);
+  assert.equal(p8.bytes[0], 0x53);
+  assert.equal(p8.bytes[15], 0xDD);
+
+  const s1m2Txt = [
+    '###### EEPROM DATA INFORMATION ######',
+    '#@1:03     : AREA          : FIX ONLY',
+    '#@2:00     : TYPE          : ROM',
+    '#@3:000000 : START ADDRESS : 0x000000h',
+    '#@4:000004 : DATA  SIZE    : 0x000004h',
+    '#####################################',
+    'H000 1234,5678,0000,abcd,',
+  ].join('\n');
+  const p16 = parseRomBackupTxt(s1m2Txt, 'S1m2F.TXT');
+  assert.equal(p16.valid, true);
+  assert.equal(p16.area, 'FIX');
+  assert.equal(p16.size, 8);
+  assert.equal(p16.sizeOk, true);
+  assert.deepEqual(Array.from(p16.bytes), [0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0xAB, 0xCD]);
+  assert.equal(parseRomBackupTxt('not a rom backup', 'BAD.TXT').valid, false);
+
+  const calZip = await buildCalibrationBackupZip({
+    source: 'rom-backup-sd',
+    regions: [{ area: p8.area, filename: 'eeprom_adjust.bin', bytes: p8.bytes }],
+    rawTxtFiles: [{ filename: p8.filename, rawText: p8.rawText }],
+  });
+  const calEntries = parseStoreZip(calZip.zipBytes);
+  assert.ok(calEntries.has('raw/S5M2A.TXT') && calEntries.has('bin/eeprom_adjust.bin'));
+  assert.ok(calEntries.has('MANIFEST.json') && calEntries.has('SHA256SUMS.txt') && calEntries.has('README-校准备份说明.txt'));
+
+  // 2) WebUSB 0x75 strict read-only calibration dump + V3.7 baseline guard + resumable recovery
+  const tempWin = CALIBRATION_WINDOWS.find(w => w.id === 'temp');
+  const lo = SVC_RTOS_INSN_EXPECT[0] | (SVC_RTOS_INSN_EXPECT[1] << 8);
+  const hi = SVC_RTOS_INSN_EXPECT[2] | (SVC_RTOS_INSN_EXPECT[3] << 8);
+  const noop = async () => {};
+
+  function createCalLink({ badBaseline = false, failAtRead = -1 } = {}) {
+    const q = [];
+    let readCount = 0;
+    let sawWrite = false;
+    return {
+      get sawWrite() { return sawWrite; },
+      async ctrl() {},
+      async wr(frame) {
+        const op = frame[3];
+        if (op !== 0x75) { sawWrite = true; throw new Error(`unexpected opcode 0x${op.toString(16)}`); }
+        const idx = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(4, true);
+        let val = 0;
+        if (idx === SVC_RTOS_INSN_INDEX) val = badBaseline ? 0x1234 : lo;
+        else if (idx === SVC_RTOS_INSN_INDEX + 1) val = badBaseline ? 0x5678 : hi;
+        else {
+          readCount++;
+          if (failAtRead > 0 && readCount === failAtRead) {
+            throw new Error('simulated OUT-timeout');
+          }
+          const off = idx - tempWin.startIndex;
+          val = ((off * 37) ^ 0xA55A) & 0xFFFF;
+        }
+        const rep = new Uint8Array(16);
+        rep.set([0x08, 0x00, 0xFF, 0x36]);
+        new DataView(rep.buffer).setUint16(4, val, true);
+        rep[14] = svcFrameChecksum(rep);
+        q.push(new Uint8Array([0x08]), rep);
+      },
+      async rd(n) { return q.shift().subarray(0, n); },
+    };
+  }
+
+  // Must abort on non-V3.7 baseline without reading calibration window
+  const badLnk = createCalLink({ badBaseline: true });
+  await assert.rejects(
+    () => runCalibrationDumpSession(badLnk, { regionIds: ['temp'], delayMs: 0, sleepFn: noop }),
+    /基线不符/
+  );
+  assert.equal(badLnk.sawWrite, false);
+
+  // Interrupt mid-dump at halfword 1000, preserve resumeMap, then resume cleanly to 4096
+  const resumeMap = new Map();
+  const lnk1 = createCalLink({ failAtRead: 1001 });
+  await assert.rejects(
+    () => runCalibrationDumpSession(lnk1, { regionIds: ['temp'], resumeMap, delayMs: 0, sleepFn: noop }),
+    /断点/
+  );
+  assert.equal(resumeMap.get('temp').doneHalfwords, 1000);
+  assert.equal(lnk1.sawWrite, false);
+
+  const lnk2 = createCalLink();
+  const dumpRes = await runCalibrationDumpSession(lnk2, { regionIds: ['temp'], resumeMap, delayMs: 0, sleepFn: noop });
+  assert.equal(dumpRes.ok, true);
+  assert.equal(dumpRes.regions.length, 1);
+  assert.equal(dumpRes.regions[0].size, tempWin.bytes);
+  assert.equal(lnk2.sawWrite, false);
+  // Verify halfword 0 and halfword 1500 match deterministic pattern across resume boundary
+  const dvOut = new DataView(dumpRes.regions[0].bytes.buffer);
+  assert.equal(dvOut.getUint16(0, true), (0 ^ 0xA55A) & 0xFFFF);
+  assert.equal(dvOut.getUint16(1500 * 2, true), ((1500 * 37) ^ 0xA55A) & 0xFFFF);
+
+  // 3) Browser localStorage first-flash & calibration backup state tracking
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  let s = loadSafetyState(mockStorage);
+  assert.equal(s.hasFlashedBefore, false);
+  assert.equal(s.calibrationBackup.completed, false);
+
+  s = recordCalibrationBackup({ method: 'rom-backup-sd', areas: ['ADJUST', 'FIX'], sha256Summary: 'abcd1234' }, mockStorage);
+  assert.equal(s.calibrationBackup.completed, true);
+  assert.deepEqual(s.calibrationBackup.areas, ['ADJUST', 'FIX']);
+
+  s = recordFlashEvent({ action: 'webusb-sig-unlock', target: '04DA:2370' }, mockStorage);
+  assert.equal(s.hasFlashedBefore, true);
+  assert.equal(s.flashCount, 1);
+  const firstAt = s.firstFlashAt;
+  s = recordFlashEvent({ action: 'sd-firmware-write', target: 'S5M2_V38.BIN' }, mockStorage);
+  assert.equal(s.flashCount, 2);
+  assert.equal(s.firstFlashAt, firstAt);
+
+  s = resetFirstFlashPrompt({ clearBackup: false }, mockStorage);
+  assert.equal(s.hasFlashedBefore, false);
+  assert.equal(s.flashCount, 0);
+  assert.equal(s.calibrationBackup.completed, true);
+
+  console.log('  [PASS] calibration backup (ROM BACKUP + WebUSB 0x75 resume) & browser-local first-flash state');
 }
 
 function testUpdAndLoader1Guards() {
@@ -519,6 +686,7 @@ async function main() {
   testUpdAndLoader1Guards();
   await testRealSdStreamingAndManagement();
   testAuxRouting();
+  await testCalibrationBackupAndSafetyState();
   await testBinaryFetcherAndZipBuilder();
   testCameraPreviewRendering();
   console.log('[test_studio] ALL TESTS PASS');

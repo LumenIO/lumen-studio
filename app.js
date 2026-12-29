@@ -20,9 +20,11 @@ import {
 
 import {
   BinaryUnavailableError,
+  CALIBRATION_WINDOWS,
   ZADIG_HOMEPAGE_URL,
   ZADIG_OFFICIAL_URL,
   backupRealSdConfigAndLogs,
+  buildCalibrationBackupZip,
   buildDriverKitZip,
   buildZipArchive,
   checkDependencyAndConflicts,
@@ -33,13 +35,20 @@ import {
   fetchVerifiedStudioBinary,
   formatBytes,
   getBrowserCapabilities,
+  loadSafetyState,
   openRealSdDirectory,
   parseLmod,
+  parseRomBackupTxt,
   parseUpd,
+  recordCalibrationBackup,
+  recordFlashEvent,
+  resetFirstFlashPrompt,
   resolvePluginCompatibility,
   routeAuxFileToSdPath,
   runSvcSigUnlockSelftest,
+  runWebUsbCalibrationDump,
   runWebUsbSigUnlock,
+  saveSafetyState,
   scanRealSdDirectory,
   serializeListTxt,
   synthesizeLmdBinary,
@@ -163,6 +172,18 @@ const state = {
     return plat === 'macos' ? 'macos' : (plat === 'linux' ? 'linux' : 'windows');
   })(),
   driverDownloading: false,
+
+  // Calibration Backup & Browser-Local First-Flash Safety State
+  safety: loadSafetyState(),
+  calMode: 'rom-backup', // 'rom-backup' | 'webusb'
+  calSelectedRegions: new Set(CALIBRATION_WINDOWS.filter(w => w.defaultOn).map(w => w.id)),
+  calWebUsbBusy: false,
+  calAbortCtrl: null,
+  calResumeMap: new Map(), // regionId -> { bytes, doneHalfwords }
+  calProgress: null,
+  calLogs: [],
+  calLastRegions: [],
+  calRomFiles: [], // parsed ROM BACKUP S5M2*.TXT files imported manually
 
   // Inspector view state
   inspectorMode: 'live', // live | spec
@@ -1347,8 +1368,16 @@ async function initializeBlankSdCard(presetKey) {
   }
 }
 
-async function runFirmwareUsbUnlock(mode) {
+async function runFirmwareUsbUnlock(mode, { bypassFirstFlashGate = false } = {}) {
   if (state.usbUnlockBusy) return;
+  if (mode === 'unlock' && !bypassFirstFlashGate && !state.safety.hasFlashedBefore) {
+    openFirstFlashSafetyModal({
+      actionLabel: 'WebUSB 双基线跳签 (写入 0x0001)',
+      targetName: '04DA:2370 · 0x40F88801A',
+      proceed: () => runFirmwareUsbUnlock('unlock', { bypassFirstFlashGate: true }),
+    });
+    return;
+  }
   state.usbUnlockBusy = true;
   state.usbUnlockLogs = [`[${new Date().toLocaleTimeString()}] 发起 WebUSB 04DA:2370 (${mode === 'check' ? '只读双基线检测' : mode === 'unlock' ? '跳签解锁 0x0001' : '易失恢复 0x0000'})…`];
   state.usbUnlockResult = null;
@@ -1370,6 +1399,7 @@ async function runFirmwareUsbUnlock(mode) {
         ? `双基线检测通过：当前${res.unlocked ? '已跳签 (0x0001)' : '未跳签 (0x0000)'}`
         : 'V3.7 代码位基线不符，已拒绝写操作');
     } else if (mode === 'unlock') {
+      state.safety = recordFlashEvent({ action: 'webusb-sig-unlock', target: '04DA:2370 (0x0001)' });
       state.usbUnlockLogs.push('跳签成功！请【不要关机】，直接拔掉 USB 线，进机身菜单：设置 → 固件版本 → 固件更新。');
       showToast('跳签成功 (0x0001)！请不断电拔 USB 后直接进菜单刷写基座固件');
     } else {
@@ -1387,16 +1417,289 @@ async function runFirmwareUsbUnlock(mode) {
   } finally {
     state.usbUnlockBusy = false;
     state.shouldAnimateStage = false;
-    renderStageContent();
+    renderApp();
   }
 }
 
-async function writeSelectedFirmware() {
+function getAllRomBackupFiles() {
+  const byName = new Map();
+  for (const f of (state.device.romBackupFiles || [])) byName.set(f.filename.toUpperCase(), { ...f, fromSd: true });
+  for (const f of state.calRomFiles) byName.set(f.filename.toUpperCase(), { ...f, fromSd: false });
+  return Array.from(byName.values()).sort((a, b) => a.filename.localeCompare(b.filename));
+}
+
+async function importLocalRomBackupFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let added = 0;
+  for (const file of files) {
+    const txt = await file.text();
+    const parsed = parseRomBackupTxt(txt, file.name);
+    if (!parsed.valid) {
+      showToast(`跳过无效文件 ${file.name}：${parsed.error}`);
+      continue;
+    }
+    const idx = state.calRomFiles.findIndex(x => x.filename.toUpperCase() === parsed.filename.toUpperCase());
+    if (idx >= 0) state.calRomFiles[idx] = parsed;
+    else state.calRomFiles.push(parsed);
+    added++;
+  }
+  if (added) {
+    showToast(`已校验载入 ${added} 个机身 ROM BACKUP 文件，点击下方按钮即可打包归档`);
+    state.shouldAnimateStage = false;
+    renderApp();
+  }
+}
+
+async function exportRomBackupArchive() {
+  const files = getAllRomBackupFiles();
+  if (!files.length) {
+    showToast('未找到 ROM BACKUP (S5M2*.TXT) 文件；请先在相机执行 DSC→SD 或选取本地 .TXT');
+    return;
+  }
+  try {
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const fromSdOnly = files.every(f => f.fromSd);
+    const { zipBytes, areas, sha256Summary } = await buildCalibrationBackupZip({
+      source: fromSdOnly ? 'rom-backup-sd' : 'rom-backup-files',
+      regions: files.map(f => ({
+        area: f.area,
+        filename: `eeprom_${f.area.toLowerCase()}.bin`,
+        bytes: f.bytes,
+        crc32: f.crc32,
+        nonZero: f.nonZero,
+        nonZeroPct: f.nonZeroPct,
+      })),
+      rawTxtFiles: files.map(f => ({ filename: f.filename, rawText: f.rawText })),
+    });
+    downloadBytes(zipBytes, `Lumen-S5M2-ROM-BACKUP-${stamp}.zip`);
+    state.safety = recordCalibrationBackup({
+      method: fromSdOnly ? 'rom-backup-sd' : 'rom-backup-files',
+      areas,
+      sha256Summary,
+    });
+    showToast(`已导出完整校准数据备份 (${files.length} 区 · ${formatBytes(zipBytes.length)})，请离线保存且勿公开分享`);
+    state.shouldAnimateStage = false;
+    renderApp();
+  } catch (err) {
+    showToast(`打包校准备份失败：${err.message || err}`);
+  }
+}
+
+async function startWebUsbCalibrationBackup() {
+  if (state.calWebUsbBusy) return;
+  const regionIds = CALIBRATION_WINDOWS.filter(w => state.calSelectedRegions.has(w.id)).map(w => w.id);
+  if (!regionIds.length) {
+    showToast('请至少勾选一个校准区域（建议至少勾选 ADJUST + FIX）');
+    return;
+  }
+  state.calWebUsbBusy = true;
+  state.calAbortCtrl = new AbortController();
+  state.calLogs = [
+    `[${new Date().toLocaleTimeString()}] 启动 WebUSB 04DA:2370 严格只读 0x75 校准备份（区域：${regionIds.join(', ').toUpperCase()}）…`,
+  ];
+  state.shouldAnimateStage = false;
+  renderStageContent();
+
+  try {
+    const res = await runWebUsbCalibrationDump({
+      regionIds,
+      resumeMap: state.calResumeMap,
+      signal: state.calAbortCtrl.signal,
+      onLog: (line) => {
+        state.calLogs.push(line);
+        const logEl = document.getElementById('cal-usb-log');
+        if (logEl) logEl.textContent = state.calLogs.join('\n');
+      },
+      onProgress: (p) => {
+        state.calProgress = p;
+        const fill = document.getElementById('cal-prog-fill');
+        const txt = document.getElementById('cal-prog-text');
+        if (fill) fill.style.width = `${p.pct}%`;
+        if (txt) {
+          const etaTxt = p.etaSec > 0 ? ` · 预计剩余 ${Math.floor(p.etaSec / 60)}m${String(p.etaSec % 60).padStart(2, '0')}s` : '';
+          txt.textContent = `${p.regionName}：${formatBytes(p.globalDoneBytes)} / ${formatBytes(p.globalTotalBytes)} (${p.pct}% · ${Math.round(p.bps)} B/s${etaTxt})`;
+        }
+      },
+    });
+    state.calLastRegions = res.regions;
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const { zipBytes, areas, sha256Summary } = await buildCalibrationBackupZip({
+      source: 'webusb-0x75',
+      regions: res.regions,
+    });
+    downloadBytes(zipBytes, `Lumen-S5M2-Calibration-WebUSB-${stamp}.zip`);
+    state.safety = recordCalibrationBackup({ method: 'webusb-0x75', areas, sha256Summary });
+    state.calLogs.push(`[完成] 已导出 Lumen-S5M2-Calibration-WebUSB-${stamp}.zip (${formatBytes(zipBytes.length)})，请离线保存且勿公开分享。`);
+    showToast(`WebUSB 校准数据备份完成 (${areas.join(' + ')})，已自动下载 ZIP 归档`);
+  } catch (err) {
+    if (err.name !== 'NotFoundError') {
+      state.calLogs.push(err.aborted ? `[已暂停] ${err.message}` : `[中断] ${err.message || String(err)}`);
+      showToast(err.message || 'WebUSB 校准备份中断');
+    } else {
+      state.calLogs.push('[取消] 未选择 USB 设备');
+    }
+  } finally {
+    state.calWebUsbBusy = false;
+    state.calAbortCtrl = null;
+    state.shouldAnimateStage = false;
+    renderApp();
+  }
+}
+
+async function exportPartialWebUsbBackup() {
+  const ready = [];
+  for (const w of CALIBRATION_WINDOWS) {
+    const cached = state.calResumeMap.get(w.id);
+    if (cached?.bytes && cached.doneHalfwords === w.halfwords) {
+      let nonZero = 0;
+      for (let i = 0; i < cached.bytes.length; i++) if (cached.bytes[i] !== 0) nonZero++;
+      ready.push({
+        area: w.area,
+        filename: w.filename,
+        physHex: w.physHex,
+        bytes: cached.bytes,
+        nonZero,
+        nonZeroPct: Number(((nonZero / cached.bytes.length) * 100).toFixed(2)),
+      });
+    }
+  }
+  const sourceRegions = ready.length ? ready : state.calLastRegions;
+  if (!sourceRegions.length) {
+    showToast('当前暂无已完整读取的校准区域可导出');
+    return;
+  }
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const { zipBytes, areas, sha256Summary } = await buildCalibrationBackupZip({
+    source: 'webusb-0x75',
+    regions: sourceRegions,
+  });
+  downloadBytes(zipBytes, `Lumen-S5M2-Calibration-WebUSB-${stamp}.zip`);
+  state.safety = recordCalibrationBackup({ method: 'webusb-0x75', areas, sha256Summary });
+  showToast(`已导出 ${areas.join(' + ')} 校准备份 ZIP`);
+  state.shouldAnimateStage = false;
+  renderApp();
+}
+
+function openFirstFlashSafetyModal({ actionLabel, targetName, proceed }) {
+  const modal = document.getElementById('safety-gate-modal');
+  const body = document.getElementById('safety-modal-body');
+  const backedUp = Boolean(state.safety.calibrationBackup?.completed);
+  const bInfo = state.safety.calibrationBackup;
+  const bMethodLabel = bInfo.method === 'webusb-0x75'
+    ? 'WebUSB 04DA:2370 只读转储'
+    : (bInfo.method === 'rom-backup-sd' || bInfo.method === 'rom-backup-files')
+      ? '机身 ROM BACKUP 归档'
+      : '本地已备份';
+
+  body.innerHTML = `
+    <div class="banner-strip is-danger" style="margin:0;">
+      <div class="banner-left">
+        <svg class="ic tone-danger" aria-hidden="true"><use href="#ic-alert"/></svg>
+        <div>
+          <strong>即将执行首次刷机相关操作：${esc(actionLabel)}</strong>
+          ${targetName ? `<div class="mono muted" style="font-size:var(--text-meta);margin-top:2px;">目标：${esc(targetName)}</div>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <ol class="risk-list risk-list-compact" style="margin:0;">
+      <li><strong>真实变砖风险</strong>：非官方固件刷写与内存改写可能造成无法开机或丧失保修，后果须由用户自行承担。</li>
+      <li><strong>校准数据一机一密</strong>：坏点、串扰与出厂校准表（<span class="mono">ADJUST / FIX / KIZU</span>）不可再生，强烈建议首次刷前备份并离线保管。</li>
+      <li><strong>满电与救砖卡</strong>：保持电量 ≥ 80%、升级全程切勿断电拔卡，并另备一张仅放官方 <span class="mono">MC8223.upd</span> 的 FAT32 救砖卡。</li>
+    </ol>
+
+    ${backedUp ? `
+      <div class="banner-strip is-ok" style="margin:0;">
+        <div class="banner-left">
+          <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-shield"/></svg>
+          <div>
+            <strong>本浏览器已记录校准数据备份</strong>
+            <div class="mono muted" style="font-size:var(--text-meta);margin-top:2px;">
+              ${esc((bInfo.backedUpAt || '').replace('T', ' ').slice(0, 16))} · ${esc(bMethodLabel)} · ${esc((bInfo.areas || []).join(', ') || 'EEPROM')}
+            </div>
+          </div>
+        </div>
+      </div>
+    ` : `
+      <div class="banner-strip is-warn" style="margin:0;flex-direction:column;align-items:stretch;gap:10px;">
+        <div class="banner-left">
+          <svg class="ic tone-warn" aria-hidden="true"><use href="#ic-alert"/></svg>
+          <div>
+            <strong>检测到本浏览器首次刷入且尚未备份校准数据</strong>
+            <div class="muted" style="font-size:var(--text-meta);margin-top:2px;">只需备份一次并妥善离线保存，后续刷写不再弹出此提示。</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn-primary btn-sm" id="sg-goto-rom" type="button">先去备份：SD 卡 ROM BACKUP (推荐·完整)</button>
+          <button class="btn-secondary btn-sm" id="sg-goto-usb" type="button">先去备份：WebUSB 直读 (免拔卡)</button>
+        </div>
+      </div>
+    `}
+
+    <div class="safety-check-box">
+      <label class="safety-check-label">
+        <input type="checkbox" id="sg-ack-risk">
+        <span>我已阅读上述风险提示，了解刷机与内存改写存在变砖风险并自行承担全部后果。</span>
+      </label>
+      ${!backedUp ? `
+        <label class="safety-check-label">
+          <input type="checkbox" id="sg-ack-skip-backup">
+          <span>我确认已通过其他方式离线备份出厂校准数据，或自愿跳过首次备份直接继续。</span>
+        </label>
+      ` : ''}
+    </div>
+
+    <div class="safety-modal-actions">
+      <button class="btn-secondary btn-sm" id="sg-cancel" type="button">取消</button>
+      <button class="btn-primary btn-sm" id="sg-confirm" type="button" disabled>确认风险并继续操作</button>
+    </div>
+  `;
+
+  const ackRisk = body.querySelector('#sg-ack-risk');
+  const ackSkip = body.querySelector('#sg-ack-skip-backup');
+  const confirmBtn = body.querySelector('#sg-confirm');
+  const syncEnabled = () => {
+    confirmBtn.disabled = !(ackRisk.checked && (!ackSkip || ackSkip.checked));
+  };
+  ackRisk.addEventListener('change', syncEnabled);
+  ackSkip?.addEventListener('change', syncEnabled);
+
+  const jumpToCal = (mode) => {
+    modal.close();
+    state.calMode = mode;
+    if (state.view !== 'firmware') navigate('firmware', { animate: false });
+    else { state.shouldAnimateStage = false; renderStageContent(); }
+    setTimeout(() => document.getElementById('cal-backup-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+  };
+  body.querySelector('#sg-goto-rom')?.addEventListener('click', () => jumpToCal('rom-backup'));
+  body.querySelector('#sg-goto-usb')?.addEventListener('click', () => jumpToCal('webusb'));
+  body.querySelector('#sg-cancel').addEventListener('click', () => modal.close());
+  confirmBtn.addEventListener('click', () => {
+    state.safety.riskAcknowledgedAt = new Date().toISOString();
+    saveSafetyState(state.safety);
+    modal.close();
+    proceed();
+  });
+
+  modal.showModal();
+}
+
+async function writeSelectedFirmware({ bypassFirstFlashGate = false } = {}) {
   const isLocal = state.fwSourceMode === 'local';
   const fw = isLocal ? state.localFwParsed : FIRMWARE_CATALOG.find(f => f.id === state.selectedFwId);
   if (!fw) return;
   if (isLocal && (!fw.valid || !fw.versionOk || !fw.bootChainOk)) {
     showToast('当前本地固件未通过引导链、版本或 CRC32 门禁，已阻止写入');
+    return;
+  }
+  const isRecovery = Boolean(fw.isRecovery || fw.isRecoveryFile);
+  if (!bypassFirstFlashGate && !isRecovery && !state.safety.hasFlashedBefore) {
+    openFirstFlashSafetyModal({
+      actionLabel: `首次写入基座固件 /${fw.filename}`,
+      targetName: `${fw.modelId} · ${fw.fwVersion}`,
+      proceed: () => writeSelectedFirmware({ bypassFirstFlashGate: true }),
+    });
     return;
   }
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
@@ -1494,6 +1797,9 @@ async function writeSelectedFirmware() {
         if (fw.capabilities) {
           state.device.fwCaps = Array.from(new Set([...state.device.fwCaps, ...fw.capabilities]));
         }
+      }
+      if (!isRecovery) {
+        state.safety = recordFlashEvent({ action: isWifi ? 'wifi-firmware-write' : 'sd-firmware-write', target: fw.filename });
       }
       showToast(`/${fw.filename} 已${isWifi ? '经 Wi-Fi 流式' : ''}写入并通过回读校验`);
     },
@@ -2770,8 +3076,46 @@ function renderFirmwareStage(container, animCls) {
     : uRes?.error ? '操作中止'
     : (caps.webUsb ? 'macOS / Win Chrome 就绪' : '需 Chrome / Edge');
 
+  const romFiles = getAllRomBackupFiles();
+  const calBackedUp = Boolean(state.safety.calibrationBackup?.completed);
+  const hasResumeCache = Array.from(state.calResumeMap.values()).some(v => (v?.doneHalfwords || 0) > 0);
+  const completedCachedRegions = CALIBRATION_WINDOWS.filter(w => {
+    const c = state.calResumeMap.get(w.id);
+    return c && c.doneHalfwords === w.halfwords;
+  }).length;
+  const selCalBytes = CALIBRATION_WINDOWS.filter(w => state.calSelectedRegions.has(w.id)).reduce((s, w) => s + w.bytes, 0);
+  const selCalMins = Math.max(1, Math.round((selCalBytes / 900) / 60));
+
   container.innerHTML = `
     <div class="${animCls}">
+      <!-- Risk Warning Banner -->
+      <section class="risk-banner" aria-label="刷机风险与安全须知">
+        <div class="risk-banner-head">
+          <div class="risk-banner-title">
+            <svg class="ic" aria-hidden="true"><use href="#ic-alert"/></svg>
+            <span>重要风险提示 · 刷写前请务必阅读</span>
+          </div>
+          <span class="status-dot-tag ${state.safety.hasFlashedBefore ? 'is-ok' : 'is-warn'}">
+            ${state.safety.hasFlashedBefore
+              ? `本浏览器已记录刷机 ${state.safety.flashCount} 次`
+              : '首次刷机保护已开启（刷前强制提醒备份）'}
+          </span>
+        </div>
+        <ol class="risk-list">
+          <li><strong>真实变砖与免责</strong>：刷写第三方基座固件与改写机身内存属非官方操作，断电、校验异常或误操作可能导致相机无法开机或丧失原厂保修，操作风险由使用者自行承担。</li>
+          <li><strong>首次刷机前必保校准数据</strong>：机身坏点（<span class="mono">KIZU</span>）、串扰（<span class="mono">XTK</span>）与出厂校准（<span class="mono">ADJUST / FIX</span>）为一机一密且不可再生，<strong>请先在下方备份并离线妥善保管（含机身序列号，切勿公开分享）</strong>。</li>
+          <li><strong>满电与救砖准备</strong>：刷写前请保证电池电量 ≥ 80%，并另备一张 FAT32 SD 卡仅放置官方 <span class="mono">MC8223.upd</span> 作为原厂盲刷救砖卡。</li>
+        </ol>
+      </section>
+
+      <!-- 4-Stage Flash Safety Pipeline -->
+      <div class="pipeline-bar">
+        <div class="pipe-step ${calBackedUp ? 'is-done' : ''}"><span class="pipe-step-num">STEP 1</span><span class="pipe-step-name">备份出厂校准数据</span></div>
+        <div class="pipe-step ${uRes?.unlocked ? 'is-done' : ''}"><span class="pipe-step-num">STEP 2</span><span class="pipe-step-name">USB 双基线跳签</span></div>
+        <div class="pipe-step ${state.localFwParsed?.valid && state.localFwParsed?.bootChainOk && state.localFwParsed?.versionOk ? 'is-done' : ''}"><span class="pipe-step-num">STEP 3</span><span class="pipe-step-name">检验本地 .BIN</span></div>
+        <div class="pipe-step ${cur?.present ? 'is-done' : ''}"><span class="pipe-step-num">STEP 4</span><span class="pipe-step-name">写入并逐字节回读</span></div>
+      </div>
+
       ${wifiOn ? (wifiCanStream ? `
         <div class="banner-strip is-ok">
           <div class="banner-left">
@@ -2790,7 +3134,121 @@ function renderFirmwareStage(container, animCls) {
         </div>
       `) : ''}
 
-      <!-- Step 1: Real WebUSB 04DA:2370 Dual-Baseline Signature Unlock (1:1 s5m2_sig_unlock.py) -->
+      <!-- Step 1: Calibration Data (EEPROM) Backup Workbench -->
+      <section class="cal-card" id="cal-backup-card" aria-label="出厂校准数据备份">
+        <div class="usb-unlock-head">
+          <div class="usb-unlock-head-left">
+            <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-shield"/></svg>
+            <div>
+              <strong style="font-size:var(--text-sub);">出厂校准数据备份（EEPROM · 首次刷入前强烈建议）</strong>
+              <div class="muted" style="font-size:var(--text-meta);">支持相机原厂 <span class="mono">ROM BACKUP (DSC→SD)</span> 完整 480 KB 归档，或 WebUSB <span class="mono">04DA:2370</span> 严格只读 <span class="mono">0x75</span> 免拔卡备份</div>
+            </div>
+          </div>
+          <span class="status-dot-tag ${calBackedUp ? 'is-ok' : 'is-warn'}">
+            ${calBackedUp ? `已备份 (${esc((state.safety.calibrationBackup.areas || []).join('/') || 'EEPROM')})` : '尚未备份'}
+          </span>
+        </div>
+
+        <div class="cal-status-bar">
+          <div class="cal-status-items">
+            <span>本地校准备份：<strong>${calBackedUp ? esc((state.safety.calibrationBackup.backedUpAt || '').replace('T', ' ').slice(0, 16)) : '无记录'}</strong></span>
+            <span>·</span>
+            <span>本地刷机状态：<strong>${state.safety.hasFlashedBefore ? `已刷过（首次 ${esc((state.safety.firstFlashAt || '').slice(0, 10))}）` : '首次（刷前将弹窗提醒）'}</strong></span>
+            ${(state.safety.hasFlashedBefore || calBackedUp) ? `<button class="btn-ghost" id="btn-reset-first-flash" type="button" style="height:24px;padding:0 8px;" title="重置本浏览器的首次刷机提醒记录">重置首次提示</button>` : ''}
+          </div>
+          <div class="segmented cal-mode-seg" role="tablist" aria-label="校准备份方式">
+            <button class="seg-btn ${state.calMode === 'rom-backup' ? 'is-active' : ''}" data-cal-mode="rom-backup" type="button">ROM BACKUP (推荐)</button>
+            <button class="seg-btn ${state.calMode === 'webusb' ? 'is-active' : ''}" data-cal-mode="webusb" type="button">WebUSB 直读</button>
+          </div>
+        </div>
+
+        <div class="usb-unlock-body">
+          ${state.calMode === 'rom-backup' ? `
+            <ol class="usb-steps-ol">
+              <li>将相机顶部<strong>驱动拨盘拨到 [Single]（单拍）</strong>、模式转盘置为照片档，插入 SD 卡后关机。</li>
+              <li>按住 <strong>[Playback] + [AF-ON]</strong> 开机约 2 秒松手 → 按 <strong>MENU/SET → 设置 (SETUP) → ROM BACKUP</strong>。</li>
+              <li><strong>仅选择 <span class="mono">DSC→SD</span></strong> 等待几秒导出（<span class="tone-danger">切勿触碰任何 <span class="mono">SDALL→DSC</span> 或 <span class="mono">ADJFLAG</span> 写入项</span>），完成后直接关机退出服务模式。</li>
+              <li>SD 卡根目录会生成 <span class="mono">S5M2A.TXT</span>（校准）、<span class="mono">S5M2F.TXT</span>（固定）、<span class="mono">S5M2U.TXT</span>（用户）、<span class="mono">S5M2K.TXT</span>（坏点）、<span class="mono">S5M2X.TXT</span>（串扰）合计 480 KB。挂载 SD 卡将自动识别，也可点击下方按钮直接选取。</li>
+            </ol>
+
+            <div class="usb-unlock-actions">
+              <label class="btn-secondary btn-sm" style="cursor:pointer;">
+                <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+                <span>选取本地 S5M2*.TXT 文件</span>
+                <input type="file" id="cal-rom-input" accept=".txt,.TXT" multiple hidden>
+              </label>
+              <button class="btn-primary btn-sm" id="cal-rom-export-zip" type="button" ${romFiles.length === 0 ? 'disabled' : ''}>
+                <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+                <span>校验并导出校准备份 ZIP${romFiles.length ? ` (${romFiles.length} 个文件)` : ''}</span>
+              </button>
+              ${state.calRomFiles.length ? `<button class="btn-ghost" id="cal-rom-clear" type="button">清空已选</button>` : ''}
+            </div>
+
+            ${romFiles.length ? `
+              <div class="cal-file-list">
+                ${romFiles.map(f => `
+                  <div class="cal-file-row">
+                    <div>
+                      <strong class="mono">${esc(f.filename)}</strong>
+                      <span class="muted" style="margin-left:8px;">AREA=${esc(f.area)} · ${formatBytes(f.size)} · 非零 ${f.nonZeroPct}% · CRC32=0x${esc(f.crc32)}</span>
+                    </div>
+                    <span class="status-dot-tag ${f.sizeOk && f.nonZero > 0 ? 'is-ok' : 'is-warn'}">
+                      ${f.fromSd ? 'SD 卡直读 · ' : ''}${f.sizeOk ? (f.nonZero > 0 ? '校验通过' : '全零警告') : '长度异常'}
+                    </span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<div class="fw-meta-note">尚未检测到 <span class="mono">S5M2*.TXT</span>：在真实 SD 卡执行完 <span class="mono">DSC→SD</span> 后挂载该卡目录，或点击上方「选取本地 S5M2*.TXT 文件」即可一键校验并打包含 <span class="mono">SHA256SUMS.txt</span> 的离线归档。</div>`}
+          ` : `
+            <div class="fw-meta-note">
+              <strong>100% 严格只读 <span class="mono">0x75</span>（零写入）</strong>：读取前强制校验 V3.7 代码位基线 <span class="mono">0x41D1EE8B4</span> 并以 2 ms 节流防竞态。因服务模式协议速率约 0.7–1.1 KB/s，每 128 KB 约需 2–3 分钟（期间持续通信相机不会自动关机）；若中途超时掉线，<strong>已读字节自动保留为断点</strong>，拔插 USB 后可无缝续读。如需包含 256 KB 坏点表 <span class="mono">KIZU</span>，建议切回左侧 <span class="mono">ROM BACKUP</span>。
+            </div>
+
+            <div class="cal-region-grid">
+              ${CALIBRATION_WINDOWS.map(w => {
+                const checked = state.calSelectedRegions.has(w.id);
+                const cached = state.calResumeMap.get(w.id);
+                const donePct = cached ? Math.round((cached.doneHalfwords / w.halfwords) * 100) : 0;
+                return `
+                  <label class="cal-region-item ${checked ? 'is-checked' : ''}">
+                    <input type="checkbox" data-cal-reg="${w.id}" ${checked ? 'checked' : ''} ${state.calWebUsbBusy ? 'disabled' : ''}>
+                    <div class="cal-region-info">
+                      <div class="cal-region-top">
+                        <span>${esc(w.name)}</span>
+                        <span class="mono muted">${donePct > 0 ? (donePct >= 100 ? '已读 100%' : `断点 ${donePct}%`) : formatBytes(w.bytes)}</span>
+                      </div>
+                      <span class="cal-region-desc">${esc(w.desc)} · <span class="mono">${esc(w.physHex)}</span></span>
+                    </div>
+                  </label>
+                `;
+              }).join('')}
+            </div>
+
+            <div class="usb-unlock-actions">
+              <button class="btn-primary btn-sm" id="cal-usb-start" type="button" ${state.calWebUsbBusy || selCalBytes === 0 ? 'disabled' : ''}>
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                <span>${state.calWebUsbBusy ? '正在只读校准区…' : (hasResumeCache ? `从断点继续读取 (${formatBytes(selCalBytes)})` : `连接 04DA:2370 只读备份 (${formatBytes(selCalBytes)} · 约 ${selCalMins} 分钟)`)}</span>
+              </button>
+              ${state.calWebUsbBusy ? `<button class="btn-secondary btn-sm" id="cal-usb-pause" type="button">暂停并保留断点</button>` : ''}
+              ${(!state.calWebUsbBusy && (completedCachedRegions > 0 || state.calLastRegions.length > 0)) ? `<button class="btn-secondary btn-sm" id="cal-usb-export-partial" type="button">导出已读备份 ZIP</button>` : ''}
+              ${(!state.calWebUsbBusy && hasResumeCache) ? `<button class="btn-ghost" id="cal-usb-clear-resume" type="button">清空断点缓存</button>` : ''}
+            </div>
+
+            ${(state.calWebUsbBusy || state.calProgress) ? `
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <div class="progress-track"><div class="progress-fill" id="cal-prog-fill" style="width:${state.calProgress?.pct || 0}%;"></div></div>
+                <div class="cal-prog-meta">
+                  <span class="mono" id="cal-prog-text">${state.calProgress ? `${esc(state.calProgress.regionName)}：${formatBytes(state.calProgress.globalDoneBytes)} / ${formatBytes(state.calProgress.globalTotalBytes)} (${state.calProgress.pct}%)` : '等待连接 04DA:2370 并校验 V3.7 基线…'}</span>
+                </div>
+              </div>
+            ` : ''}
+
+            ${state.calLogs.length ? `<pre class="usb-unlock-log" id="cal-usb-log">${esc(state.calLogs.join('\n'))}</pre>` : ''}
+          `}
+        </div>
+      </section>
+
+      <!-- Step 2: Real WebUSB 04DA:2370 Dual-Baseline Signature Unlock (1:1 s5m2_sig_unlock.py) -->
       <section class="usb-unlock-card" aria-label="USB 服务模式双基线跳签">
         <div class="usb-unlock-head">
           <div class="usb-unlock-head-left">
@@ -2878,14 +3336,6 @@ function renderFirmwareStage(container, animCls) {
           </div>
         </div>
       </section>
-
-      <!-- 4-Stage Flash Safety Pipeline -->
-      <div class="pipeline-bar">
-        <div class="pipe-step ${uRes?.unlocked ? 'is-done' : ''}"><span class="pipe-step-num">STEP 1</span><span class="pipe-step-name">USB 双基线跳签</span></div>
-        <div class="pipe-step ${state.localFwParsed?.valid ? 'is-done' : ''}"><span class="pipe-step-num">STEP 2</span><span class="pipe-step-name">导入本地 .BIN</span></div>
-        <div class="pipe-step ${state.localFwParsed?.bootChainOk && state.localFwParsed?.versionOk ? 'is-done' : ''}"><span class="pipe-step-num">STEP 3</span><span class="pipe-step-name">loader1 与版本门禁</span></div>
-        <div class="pipe-step ${cur?.present ? 'is-done' : ''}"><span class="pipe-step-num">STEP 4</span><span class="pipe-step-name">写入并逐字节回读</span></div>
-      </div>
 
       <!-- Current Card Root Firmware -->
       <div class="panel-card">
@@ -2984,6 +3434,48 @@ function renderFirmwareStage(container, animCls) {
   `;
 
   document.getElementById('fw-switch-sd-btn')?.addEventListener('click', openConnModal);
+  document.getElementById('btn-reset-first-flash')?.addEventListener('click', () => {
+    state.safety = resetFirstFlashPrompt({ clearBackup: false });
+    showToast('已重置本浏览器首次刷机记录（下次刷入/跳签前将重新提示确认备份）');
+    state.shouldAnimateStage = false;
+    renderApp();
+  });
+  container.querySelectorAll('[data-cal-mode]').forEach(btn => btn.addEventListener('click', () => {
+    state.calMode = btn.dataset.calMode;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  document.getElementById('cal-rom-input')?.addEventListener('change', (e) => {
+    importLocalRomBackupFiles(e.target.files);
+    e.target.value = '';
+  });
+  document.getElementById('cal-rom-export-zip')?.addEventListener('click', exportRomBackupArchive);
+  document.getElementById('cal-rom-clear')?.addEventListener('click', () => {
+    state.calRomFiles = [];
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  });
+  container.querySelectorAll('[data-cal-reg]').forEach(cb => cb.addEventListener('change', () => {
+    const id = cb.dataset.calReg;
+    if (cb.checked) state.calSelectedRegions.add(id);
+    else state.calSelectedRegions.delete(id);
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  document.getElementById('cal-usb-start')?.addEventListener('click', startWebUsbCalibrationBackup);
+  document.getElementById('cal-usb-pause')?.addEventListener('click', () => {
+    state.calAbortCtrl?.abort();
+  });
+  document.getElementById('cal-usb-export-partial')?.addEventListener('click', exportPartialWebUsbBackup);
+  document.getElementById('cal-usb-clear-resume')?.addEventListener('click', () => {
+    state.calResumeMap.clear();
+    state.calProgress = null;
+    state.calLogs = [];
+    showToast('已清空 WebUSB 断点缓存');
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  });
+
   document.getElementById('usb-sig-check')?.addEventListener('click', () => runFirmwareUsbUnlock('check'));
   document.getElementById('usb-sig-unlock')?.addEventListener('click', () => runFirmwareUsbUnlock('unlock'));
   document.getElementById('usb-sig-restore')?.addEventListener('click', () => runFirmwareUsbUnlock('restore'));
@@ -3738,6 +4230,14 @@ function renderFirmwareInspector(pane) {
             <div><div>写后逐字节回读</div><div class="muted" style="font-size:var(--text-meta);">防止相机安装器静默拒绝</div></div>
             <span class="status-dot-tag is-ok">强制</span>
           </div>
+          <div class="gate-row">
+            <div><div>出厂校准数据备份</div><div class="muted" style="font-size:var(--text-meta);">首次刷入前强提醒（本地记录）</div></div>
+            <span class="status-dot-tag ${state.safety.calibrationBackup?.completed ? 'is-ok' : 'is-warn'}">${state.safety.calibrationBackup?.completed ? '已备份' : '建议先备份'}</span>
+          </div>
+          <div class="gate-row">
+            <div><div>本浏览器首次刷机护栏</div><div class="muted" style="font-size:var(--text-meta);">localStorage 记录是否已刷过</div></div>
+            <span class="status-dot-tag ${state.safety.hasFlashedBefore ? 'is-muted' : 'is-info'}">${state.safety.hasFlashedBefore ? `已刷 ${state.safety.flashCount} 次` : '首次提醒中'}</span>
+          </div>
         </div>
 
         ${fw.changedPartitions?.length ? `
@@ -3850,6 +4350,8 @@ function renderCmdResults(q) {
   const actions = [
     { kind: 'cmd', title: '查看 GitHub Actions Release 同步状态与发布台账', sub: '最新提交、构建哈希与公开产物', run: () => openSyncModal() },
     { kind: 'cmd', title: '打开 3:2 机内 Lumen 实时交互预览', sub: '预览启用所选插件后的相机画面与 6 套主题', run: () => navigate('preview') },
+    { kind: 'cmd', title: '备份机身出厂校准数据 (EEPROM / ROM BACKUP)', sub: '首次刷机前必做：SD 卡 DSC→SD 归档或 WebUSB 0x75 只读备份', run: () => { navigate('firmware'); setTimeout(() => document.getElementById('cal-backup-card')?.scrollIntoView({ behavior: 'smooth' }), 40); } },
+    { kind: 'cmd', title: '重置首次刷机备份提醒记录', sub: '清除本浏览器 localStorage 中的已刷记录，下次刷写前重新弹窗确认', run: () => { state.safety = resetFirstFlashPrompt({ clearBackup: false }); showToast('已重置首次刷机提醒记录'); renderApp(); } },
     { kind: 'cmd', title: 'USB 服务模式双基线跳签 (WebUSB 04DA:2370)', sub: 'macOS / Win Chrome 免驱或附带 WinUSB 驱动跳签与固件写入', run: () => navigate('firmware') },
     { kind: 'cmd', title: '下载 Windows WinUSB 驱动包 (Lumen-S5M2-WinUSB-Driver.zip)', sub: '含一键配置批处理、PowerShell GUID 注入脚本、INF 与卸载脚本', run: () => downloadWindowsDriverKit() },
     { kind: 'cmd', title: '运行 WebUSB 跳签协议离线自检 (4/4)', sub: '验证双基线护栏、异常值拦截与单地址白名单', run: () => { navigate('firmware'); setTimeout(runFirmwareUsbSelftest, 50); } },
@@ -4086,6 +4588,10 @@ function openConnModal() {
         `).join('')}
       </div>
     </div>
+
+    <div class="conn-risk-note">
+      <strong>风险提示：</strong>刷写固件与改写机身内存存在真实变砖风险，操作后果须自行承担。首次刷入前请务必先在「固件刷写」页备份出厂校准数据（EEPROM）并备好官方 <span class="mono">MC8223.upd</span> 救砖卡。
+    </div>
   `;
 
   body.querySelector('#m-real-wifi')?.addEventListener('click', async () => {
@@ -4205,6 +4711,7 @@ async function boot() {
   document.getElementById('conn-modal-close')?.addEventListener('click', () => document.getElementById('conn-modal').close());
   document.getElementById('progress-modal-close')?.addEventListener('click', () => document.getElementById('progress-modal').close());
   document.getElementById('sync-modal-close')?.addEventListener('click', () => document.getElementById('sync-modal').close());
+  document.getElementById('safety-modal-close')?.addEventListener('click', () => document.getElementById('safety-gate-modal').close());
 
   const cmdDlg = document.getElementById('cmd-dialog');
   const cmdInput = document.getElementById('cmd-input');
@@ -4212,6 +4719,7 @@ async function boot() {
   cmdDlg?.addEventListener('click', (e) => { if (e.target === cmdDlg) cmdDlg.close(); });
   document.getElementById('conn-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   document.getElementById('sync-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  document.getElementById('safety-gate-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {

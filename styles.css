@@ -2663,8 +2663,191 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   color: var(--muted);
 }
 
+/* Risk Warning Banner & Calibration Backup Workbench */
+.risk-banner {
+  border-radius: var(--rad-lg);
+  background: var(--danger-soft);
+  border: 1px solid rgba(255, 91, 102, 0.34);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.risk-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.risk-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sub);
+  font-weight: 700;
+  color: var(--danger);
+}
+.risk-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-body);
+  color: var(--ink);
+  line-height: 1.5;
+}
+.risk-list strong { font-weight: 650; }
+
+.cal-card {
+  border-radius: var(--rad-lg);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--border-highlight);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.cal-status-bar {
+  padding: 10px 16px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--text-meta);
+  color: var(--muted);
+}
+.cal-status-items {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cal-region-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.cal-region-item {
+  padding: 10px 12px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+.cal-region-item:hover { border-color: var(--border-strong); }
+.cal-region-item.is-checked { border-color: var(--accent); background: var(--accent-soft); }
+.cal-region-item input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.cal-region-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.cal-region-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+}
+.cal-region-desc { font-size: var(--text-meta); color: var(--muted); line-height: 1.4; }
+
+.cal-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cal-file-row {
+  padding: 9px 12px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--text-meta);
+}
+.cal-prog-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-meta);
+  color: var(--muted);
+}
+
+.safety-check-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.safety-check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: var(--text-body);
+  color: var(--ink);
+  line-height: 1.45;
+  cursor: pointer;
+}
+.safety-check-label input[type="checkbox"] {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex: none;
+}
+.safety-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+#safety-gate-modal .modal-body {
+  gap: 12px;
+  padding: 15px 18px 16px;
+  max-height: 82dvh;
+}
+.risk-list-compact {
+  gap: 3px;
+  line-height: 1.44;
+}
+.cal-mode-seg { max-width: 100%; }
+
+.conn-risk-note {
+  padding: 10px 12px;
+  border-radius: var(--rad-sm);
+  background: var(--danger-soft);
+  border: 1px solid rgba(255, 91, 102, 0.28);
+  font-size: var(--text-meta);
+  color: var(--ink);
+  line-height: 1.5;
+}
+
 @media (max-width: 760px) {
   .blank-init-grid { grid-template-columns: 1fr; }
+  .cal-region-grid { grid-template-columns: 1fr; }
+  .cal-mode-seg { width: 100%; }
+  .cal-mode-seg .seg-btn { flex: 1; padding: 0 8px; }
   .driver-cmd-row { flex-direction: column; align-items: stretch; }
 }
 
