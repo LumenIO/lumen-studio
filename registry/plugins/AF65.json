@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 拍摄 → KF2 闭环追焦",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/af65_kf2",
-  "size": 9740,
-  "crc32": "e6cfafa3",
-  "sha256": "f046146817c1400d51622357049515c5933b0953cfcc0b7a4230eed45d660751",
-  "git_commit": "80c572f",
+  "size": 9636,
+  "crc32": "1d8e81d1",
+  "sha256": "71b1e15c643078380d87454d7a68fc97676a16c1a6447ba9014295d4d84622db",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/AF65.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF65.LMD"
 }

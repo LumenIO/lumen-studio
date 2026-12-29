@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 显示 → 旁轴风格取景器",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/m6_evf",
-  "size": 18748,
-  "crc32": "4ec81e5f",
-  "sha256": "d7546df6093146bcd5b330e1b07efe2e5b6fa147eed13f88d291a7c33bb07d64",
-  "git_commit": "80c572f",
+  "size": 18660,
+  "crc32": "910b0a57",
+  "sha256": "99b2eb3e66f99a6c5706fbf234bf8c47e9a18feccbedb9e3e762ff4abb5b5799",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/M6EVF.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/M6EVF.LMD"
 }

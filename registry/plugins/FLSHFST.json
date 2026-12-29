@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 拍摄 → 闪光提速；显示 → 连拍帧率",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/flash_fast",
-  "size": 14992,
-  "crc32": "93ffdc33",
-  "sha256": "ff3396c898574f6f0c2b42d33cf8f6c9d04327fc69c034665da9db911cf0747c",
-  "git_commit": "80c572f",
+  "size": 15120,
+  "crc32": "a0a9969b",
+  "sha256": "ff1ac2dcb97a4411f966a4b518032b8440e3f8b8351492dfae37a1ec68ab951e",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/FLSHFST.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/FLSHFST.LMD"
 }

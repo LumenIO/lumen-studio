@@ -23,10 +23,10 @@
   "menu_path": "Lumen → 拍摄 → 自定义快门声",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/shutter_sound",
-  "size": 6872,
-  "crc32": "d5f0f030",
-  "sha256": "86c7bc7fe1391ab841822abfd019e8b9188117f448fa531255f051086d37d09e",
-  "git_commit": "80c572f",
+  "size": 6648,
+  "crc32": "7be2233e",
+  "sha256": "798432f5db4f2cb5533bbac2b2095966fa45e7dcf60ba690249304a75b9a64b2",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/SHUTTER.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SHUTTER.LMD"
 }

@@ -3,13 +3,13 @@
   "source_repo": "https://github.com/LumenIO/lumen",
   "source_tag": "v0.3.0-rc1",
   "lumen_branch": "main",
-  "lumen_commit": "80c572f426ed6d1ff4096540813b964c28e0ea1f",
-  "lumen_commit_short": "80c572f",
-  "lumen_commit_date": "2026-12-29T13:06:04+08:00",
-  "lumen_commit_subject": "Add QEMU TCG per-plugin power and activity benchmark platform",
+  "lumen_commit": "1cfc7f6b484f5bb5699c44a01f7d12296b240a46",
+  "lumen_commit_short": "1cfc7f6",
+  "lumen_commit_date": "2026-12-29T14:19:17+08:00",
+  "lumen_commit_subject": "feat(ci): add tag/release GitHub Actions sync to Lumen Studio",
   "release_repo": "LumenIO/lumen-studio",
   "release_tag": "lumen-builds",
-  "ci_run_url": null,
+  "ci_run_url": "https://github.com/LumenIO/lumen/actions/runs/52463413880",
   "stats": {
     "total_plugins": 24,
     "ci_built_plugins": 22,
@@ -28,23 +28,28 @@
     "title_zh": "Lumen Core 融合底座",
     "title_en": "Lumen Core Runtime",
     "summary": "S5M2 V3.7 L2 插件底座（ABI v15）：提供 S5SY 动态池、六套统一主题与 THM1 实时同步、触控支持、Mid-Hook、自由快捷键、受保护设置 v6 与 Lyre 内存热推。",
-    "size": 199768,
-    "crc32": "e5f19eac",
-    "sha256": "ddcd963c0303e12ee60fbab955ab6d32fc26cc77d1fbb1a9a8fb4afcf30a13eb",
-    "git_commit": "80c572f",
+    "size": 198760,
+    "crc32": "93b615ad",
+    "sha256": "4be9261cef14bb2779aae588af298ad10ebe6dd910450c25d00af47e4cd34697",
+    "git_commit": "1cfc7f6",
     "dist_path": "dist/LUMEN.LMD",
     "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUMEN.LMD"
   },
   "wifisrv_binary": {
     "filename": "WIFISRV.ELF",
-    "size": 92464,
-    "crc32": "508742f0",
-    "sha256": "9ef3abfda2c4b63b87f4f0d060fe5f1663c9b834d477f3b1933cc807e7216706",
-    "git_commit": "80c572f",
+    "size": 92488,
+    "crc32": "a504ac30",
+    "sha256": "2c4f564e6e3eaa9f8e9669cb8cb38df00fce3ac90f0460e884669fb7c32baee0",
+    "git_commit": "1cfc7f6",
     "dist_path": "dist/WIFISRV.ELF",
     "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/WIFISRV.ELF"
   },
   "recent_commits": [
+    {
+      "sha": "1cfc7f6",
+      "date": "2026-12-29T14:19:17+08:00",
+      "subject": "feat(ci): add tag/release GitHub Actions sync to Lumen Studio"
+    },
     {
       "sha": "80c572f",
       "date": "2026-12-29T13:06:04+08:00",
@@ -89,11 +94,6 @@
       "sha": "1968358",
       "date": "2026-12-27T13:04:16+08:00",
       "subject": "release(v0.3.0-rc1): register qemu_verified Pre-release ledger and update ROADMAP"
-    },
-    {
-      "sha": "366a849",
-      "date": "2026-12-27T13:00:18+08:00",
-      "subject": "fix(ci): fix Linux LP64/glibc/libm portability in host tests and prefer clang-18"
     }
   ],
   "public_releases": [

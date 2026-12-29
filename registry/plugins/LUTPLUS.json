@@ -23,10 +23,10 @@
   "menu_path": "Lumen → 画质 → LUT 扩展",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/lut_plus",
-  "size": 20352,
-  "crc32": "d2c84e55",
-  "sha256": "a8916953554a22caf0993eab767ee8f8b98d48c1cb8a51575c963c92e57e4d77",
-  "git_commit": "80c572f",
+  "size": 20360,
+  "crc32": "14d7b991",
+  "sha256": "ac022456873b5a65b39685831bdb429880ac51ddaa3b718b5db2af7834cabe6c",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/LUTPLUS.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUTPLUS.LMD"
 }

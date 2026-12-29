@@ -29,10 +29,10 @@
   "menu_path": "Lumen → 拍摄 → 人物重识别 / 人脸库",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/reid_plus",
-  "size": 60836,
-  "crc32": "27b5c276",
-  "sha256": "9a3f4be2d1161aebf059978a7925fab0b3b1ab947b8b51be63602ead5c1715f3",
-  "git_commit": "80c572f",
+  "size": 60604,
+  "crc32": "5865b216",
+  "sha256": "60d7b8f2c27b4e7c345469f5919281bdd98ad3f20ab0d2a8c67e45e31367ecd2",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/REIDPLUS.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDPLUS.LMD"
 }

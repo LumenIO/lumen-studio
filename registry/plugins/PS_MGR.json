@@ -21,10 +21,10 @@
   "menu_path": "无独立菜单（底层共享服务）",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/photo_style_mgr",
-  "size": 30892,
-  "crc32": "8926e82d",
-  "sha256": "578b275aae098f4ad63c372d2882f095c722965bcb8ae1947fdccebee4804548",
-  "git_commit": "80c572f",
+  "size": 30900,
+  "crc32": "ec6c8b23",
+  "sha256": "14dfd52da94e447d36c5a5318499210e8ef65cd1639b1b852fc211f3e016512f",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/PS_MGR.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PS_MGR.LMD"
 }

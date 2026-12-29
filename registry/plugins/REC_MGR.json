@@ -27,7 +27,7 @@
   "size": 122524,
   "crc32": "d36a1c38",
   "sha256": "758c02085188cdf7f995cb0866a09d5786b2ddb26102aa56d7c7c73e5975ad2b",
-  "git_commit": "80c572f",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/REC_MGR.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REC_MGR.LMD"
 }

@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 拍摄 → 关机合幕防尘",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/shutter_close",
-  "size": 4592,
-  "crc32": "75528a33",
-  "sha256": "64c7696fda5feef9d6d1987161172db974285eab73fb57711185aea020c0c7d4",
-  "git_commit": "80c572f",
+  "size": 4584,
+  "crc32": "753efbdc",
+  "sha256": "f1bd43a813b24f800c35047909ac37e55b897ccfa9f48478e6c9304b95cb7f58",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/MSHUT.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/MSHUT.LMD"
 }

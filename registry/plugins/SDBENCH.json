@@ -22,10 +22,10 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/sd_bench",
   "bundle": "optional",
-  "size": 16900,
-  "crc32": "28061ff5",
-  "sha256": "e1e1d8b933bb0f42326b8926c4f8f682bb9289c9abb52bd5e1c761265f22516f",
-  "git_commit": "80c572f",
+  "size": 16908,
+  "crc32": "5801b1ab",
+  "sha256": "cd2c61054ba1e3679d13dddb0fb40c22a19a64a19f9f03c608cf3d4c9e198d55",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/SDBENCH.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SDBENCH.LMD"
 }

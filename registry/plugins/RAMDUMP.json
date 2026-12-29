@@ -22,10 +22,10 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/ramdump",
   "bundle": "optional",
-  "size": 19788,
-  "crc32": "0acd9329",
-  "sha256": "1efac2bf1f678c4f3c497d7f6fc66cff38e238ea4f8712321ec356f76c348e25",
-  "git_commit": "80c572f",
+  "size": 19780,
+  "crc32": "923d2d52",
+  "sha256": "ab1df61f43525e36cc6777bfcd31046c0ff240cf1d190c6538b01184476e78ad",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/RAMDUMP.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/RAMDUMP.LMD"
 }

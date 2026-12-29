@@ -25,10 +25,10 @@
   "menu_path": "原厂菜单 → 录制文件格式 → Apple ProRes",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/prores",
-  "size": 7920,
-  "crc32": "f138c37e",
-  "sha256": "23e46060932cbd2e4f9c90f45d70f7557ce8a891f6729fc5ec9dd399328fa2ac",
-  "git_commit": "80c572f",
+  "size": 7904,
+  "crc32": "c8814db9",
+  "sha256": "c15d07d21ee8ca140758945292116af6768b6a55ee84cdf9b0beedd8718e2d91",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/PRORES.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PRORES.LMD"
 }

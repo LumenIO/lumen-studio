@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 画质 → 画质净化；拍摄 → 解除 6K 时限",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/isp_clean",
-  "size": 14444,
-  "crc32": "1b13e2a9",
-  "sha256": "61f886cf9617d138b58526c578c7da65cf588ab9e4a5601a58ce441d3c184937",
-  "git_commit": "80c572f",
+  "size": 14452,
+  "crc32": "9b41add0",
+  "sha256": "9d4088107796050b4121a0de2a9e34d613df983ceb8bf7a641e5b19d1be56ed0",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/ISPCLEAN.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/ISPCLEAN.LMD"
 }

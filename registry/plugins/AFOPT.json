@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 拍摄 → 相位追焦与马达",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/af_opt",
-  "size": 12732,
-  "crc32": "e5e15428",
-  "sha256": "d07609496c4df17fae80531d9b05e38af1e06f0319571be9dbadb30fc1e471f3",
-  "git_commit": "80c572f",
+  "size": 12740,
+  "crc32": "f6678f5f",
+  "sha256": "b4a8cfd6e7bc81cc71d769dff0232a1c7d3b2311b5a4536934f9c995029a07d2",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/AFOPT.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AFOPT.LMD"
 }

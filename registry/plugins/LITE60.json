@@ -21,10 +21,10 @@
   "menu_path": "原厂菜单 → 录制质量 → MP4 (Lite)",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/mp4lite_4k60",
-  "size": 15512,
-  "crc32": "d323af6a",
-  "sha256": "e19034d33e71efda568818d08febbcf7af4bbafd4f701d163af24f27a96133a8",
-  "git_commit": "80c572f",
+  "size": 15464,
+  "crc32": "fd991c85",
+  "sha256": "966d3011b0e29555eccbb6cc79502c809635556f7040084675860dcae4e7ffc8",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/LITE60.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LITE60.LMD"
 }

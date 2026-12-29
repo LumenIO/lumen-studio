@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 扩展 → 双卡安全格式化",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/dual_format",
-  "size": 10384,
-  "crc32": "82058528",
-  "sha256": "bee689878ba015c71bc9842f9fc47a829c720e5ca1da5b7929b011f74d3ae84e",
-  "git_commit": "80c572f",
+  "size": 10368,
+  "crc32": "a6b12fb9",
+  "sha256": "47f72c75ae7b76a9e4a1d3ed34ac11e9fce4aeb2e5bc288d6fbc9b7bfe811748",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/DUALFMT.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/DUALFMT.LMD"
 }

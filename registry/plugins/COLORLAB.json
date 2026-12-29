@@ -21,10 +21,10 @@
   "menu_path": "Lumen → 画质 → 专业调色台",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/color_lab",
-  "size": 24920,
-  "crc32": "36509427",
-  "sha256": "b4970420be1476e6a8cf5740f9ee2d57b504f2fee1b459fb220ba8c8f897baa5",
-  "git_commit": "80c572f",
+  "size": 24728,
+  "crc32": "b5a1acde",
+  "sha256": "a885ccd4a262fb75a63d0b93702b91f89109a54c9a4f833bbcd04c95a86baa8e",
+  "git_commit": "1cfc7f6",
   "dist_path": "dist/COLORLAB.LMD",
   "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/COLORLAB.LMD"
 }
