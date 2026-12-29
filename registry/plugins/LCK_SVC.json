@@ -28,9 +28,12 @@
   "path": "mods/plugins/lck_svc",
   "bundle": "optional",
   "size": 8548,
-  "crc32": "545ea33f",
-  "sha256": "93dd312ed869dc5158c3f60b51365dad6f2b4359336c66c1875b998ae1ac9322",
-  "git_commit": "1cfc7f6",
+  "crc32": "a79cfb80",
+  "sha256": "c4bfdaec15d0344e18f3ae5b02ff405db2f4bfc8ceec2f369a8b5fcc23e9edba",
+  "git_commit": "ef74df1",
   "dist_path": "dist/LCK_SVC.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LCK_SVC.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LCK_SVC.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

@@ -22,9 +22,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/af65_kf2",
   "size": 9636,
-  "crc32": "1d8e81d1",
-  "sha256": "71b1e15c643078380d87454d7a68fc97676a16c1a6447ba9014295d4d84622db",
-  "git_commit": "1cfc7f6",
+  "crc32": "9d60d76d",
+  "sha256": "d717209c75767d69877ae0f49ed8e3a02f97252b6aa11d64e21969f28bf0b39c",
+  "git_commit": "ef74df1",
   "dist_path": "dist/AF65.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF65.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF65.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

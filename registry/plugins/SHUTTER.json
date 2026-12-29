@@ -24,9 +24,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/shutter_sound",
   "size": 6648,
-  "crc32": "7be2233e",
-  "sha256": "798432f5db4f2cb5533bbac2b2095966fa45e7dcf60ba690249304a75b9a64b2",
-  "git_commit": "1cfc7f6",
+  "crc32": "239f2ce8",
+  "sha256": "46c504b73dd76a6e20c47688e70cca12661666327675b60e321b5563ba4849a9",
+  "git_commit": "ef74df1",
   "dist_path": "dist/SHUTTER.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SHUTTER.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SHUTTER.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

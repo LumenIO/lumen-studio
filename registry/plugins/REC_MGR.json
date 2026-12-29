@@ -24,10 +24,16 @@
   "menu_path": "Lumen → 画质 → 视频规格与码率",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/rec_mgr",
+  "needs_assets": [
+    "dec_v37"
+  ],
   "size": 122524,
   "crc32": "d36a1c38",
   "sha256": "758c02085188cdf7f995cb0866a09d5786b2ddb26102aa56d7c7c73e5975ad2b",
-  "git_commit": "1cfc7f6",
+  "git_commit": "ef74df1",
   "dist_path": "dist/REC_MGR.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REC_MGR.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REC_MGR.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

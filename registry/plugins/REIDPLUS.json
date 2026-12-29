@@ -30,9 +30,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/reid_plus",
   "size": 60604,
-  "crc32": "5865b216",
-  "sha256": "60d7b8f2c27b4e7c345469f5919281bdd98ad3f20ab0d2a8c67e45e31367ecd2",
-  "git_commit": "1cfc7f6",
+  "crc32": "a6fda1fc",
+  "sha256": "e6186068a9f04110c7e4267de4e4a3f13f26306a298fa64bd06841a3f049dd5d",
+  "git_commit": "ef74df1",
   "dist_path": "dist/REIDPLUS.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDPLUS.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDPLUS.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

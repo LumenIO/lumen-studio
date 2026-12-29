@@ -23,9 +23,12 @@
   "path": "plugins/sd_bench",
   "bundle": "optional",
   "size": 16908,
-  "crc32": "5801b1ab",
-  "sha256": "cd2c61054ba1e3679d13dddb0fb40c22a19a64a19f9f03c608cf3d4c9e198d55",
-  "git_commit": "1cfc7f6",
+  "crc32": "e42bffae",
+  "sha256": "c95544985718853b8e018575cfe230046de60d97f88867b9fae96d458560ff71",
+  "git_commit": "ef74df1",
   "dist_path": "dist/SDBENCH.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SDBENCH.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SDBENCH.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

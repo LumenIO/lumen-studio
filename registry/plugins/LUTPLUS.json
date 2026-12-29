@@ -24,9 +24,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/lut_plus",
   "size": 20360,
-  "crc32": "14d7b991",
-  "sha256": "ac022456873b5a65b39685831bdb429880ac51ddaa3b718b5db2af7834cabe6c",
-  "git_commit": "1cfc7f6",
+  "crc32": "2a41179d",
+  "sha256": "05ea3a8aa024cf3e3ddc7b76c8b24e52818709212aad1c43c975bbde1fef9434",
+  "git_commit": "ef74df1",
   "dist_path": "dist/LUTPLUS.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUTPLUS.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUTPLUS.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

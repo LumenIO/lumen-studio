@@ -26,9 +26,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/prores",
   "size": 7904,
-  "crc32": "c8814db9",
-  "sha256": "c15d07d21ee8ca140758945292116af6768b6a55ee84cdf9b0beedd8718e2d91",
-  "git_commit": "1cfc7f6",
+  "crc32": "83051020",
+  "sha256": "4eb0a970f04d3e7012a75103180851ff156b8bfd041fba3ec304323d3bb01e5e",
+  "git_commit": "ef74df1",
   "dist_path": "dist/PRORES.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PRORES.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PRORES.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

@@ -25,9 +25,12 @@
   "path": "plugins/usb_cdc",
   "bundle": "optional",
   "size": 3504,
-  "crc32": "53ebe956",
-  "sha256": "fc85f8c1ef04a3b456dfce447677d9ec95bf21358afc3c22b1d1e535267670c9",
-  "git_commit": "1cfc7f6",
+  "crc32": "73c75208",
+  "sha256": "6d00161ee56f7f39b9be8ad2c22f687cddfbee706bddd0fd8934b1167a79d7d6",
+  "git_commit": "ef74df1",
   "dist_path": "dist/USBCDC.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/USBCDC.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/USBCDC.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

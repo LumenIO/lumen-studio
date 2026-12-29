@@ -22,9 +22,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/shutter_close",
   "size": 4584,
-  "crc32": "753efbdc",
-  "sha256": "f1bd43a813b24f800c35047909ac37e55b897ccfa9f48478e6c9304b95cb7f58",
-  "git_commit": "1cfc7f6",
+  "crc32": "1b380715",
+  "sha256": "9f7848b453f31cd14728e8205f888058b5b443658debdb20efbcc8b0564c4483",
+  "git_commit": "ef74df1",
   "dist_path": "dist/MSHUT.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/MSHUT.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/MSHUT.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

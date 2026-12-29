@@ -24,9 +24,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/af_plus",
   "size": 8252,
-  "crc32": "4d396ead",
-  "sha256": "b8d21b66792ddb9d84df0ebba355748d09952b26f714d3ccc60cbb5f6b7b7148",
-  "git_commit": "1cfc7f6",
+  "crc32": "f9d936c2",
+  "sha256": "dfe300846895badeca1b302e01831bc20467d3a1edfb0e987c19b5a4027773e8",
+  "git_commit": "ef74df1",
   "dist_path": "dist/AF_PLUS.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF_PLUS.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF_PLUS.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

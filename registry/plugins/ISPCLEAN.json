@@ -22,9 +22,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/isp_clean",
   "size": 14452,
-  "crc32": "9b41add0",
-  "sha256": "9d4088107796050b4121a0de2a9e34d613df983ceb8bf7a641e5b19d1be56ed0",
-  "git_commit": "1cfc7f6",
+  "crc32": "b2db148e",
+  "sha256": "edf06626dc464c95b547e5148e254fdf388f4f9b1c7a780d480b27031dd00caf",
+  "git_commit": "ef74df1",
   "dist_path": "dist/ISPCLEAN.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/ISPCLEAN.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/ISPCLEAN.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

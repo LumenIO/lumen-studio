@@ -22,9 +22,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/mp4lite_4k60",
   "size": 15464,
-  "crc32": "fd991c85",
-  "sha256": "966d3011b0e29555eccbb6cc79502c809635556f7040084675860dcae4e7ffc8",
-  "git_commit": "1cfc7f6",
+  "crc32": "3f2c23ab",
+  "sha256": "6bb6fd88e86d5afd966e3f790fe6d6f2325d1b9b1cece57c59cd11241958aa91",
+  "git_commit": "ef74df1",
   "dist_path": "dist/LITE60.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LITE60.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LITE60.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

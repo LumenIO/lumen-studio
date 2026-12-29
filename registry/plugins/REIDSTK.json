@@ -28,9 +28,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/reid_stock",
   "size": 52916,
-  "crc32": "cd51dd48",
-  "sha256": "d61af39513a731d7da0477abee4c4d355c33f6d7a6853a04530ac5fab6cb63dc",
-  "git_commit": "1cfc7f6",
+  "crc32": "26ef8f66",
+  "sha256": "48e42f71c4ef047aac0691087e36d420eac78a4c451f96a81832b66a1265f750",
+  "git_commit": "ef74df1",
   "dist_path": "dist/REIDSTK.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDSTK.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDSTK.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

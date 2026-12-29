@@ -22,9 +22,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/color_lab",
   "size": 24728,
-  "crc32": "b5a1acde",
-  "sha256": "a885ccd4a262fb75a63d0b93702b91f89109a54c9a4f833bbcd04c95a86baa8e",
-  "git_commit": "1cfc7f6",
+  "crc32": "78730907",
+  "sha256": "c2f9cd7b22d1922e50c43ee2c9fb4b3505b2752a8e3f2ceb6a442fc45245ebe0",
+  "git_commit": "ef74df1",
   "dist_path": "dist/COLORLAB.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/COLORLAB.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/COLORLAB.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

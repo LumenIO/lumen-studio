@@ -26,11 +26,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/photo_style_mgr",
       "size": 30900,
-      "crc32": "ec6c8b23",
-      "sha256": "14dfd52da94e447d36c5a5318499210e8ef65cd1639b1b852fc211f3e016512f",
-      "git_commit": "1cfc7f6",
+      "crc32": "150d2535",
+      "sha256": "0250ee80258f712d3e8885e33e0ebd08b58ed891d402a86e89958f41da817a6f",
+      "git_commit": "ef74df1",
       "dist_path": "dist/PS_MGR.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PS_MGR.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PS_MGR.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "LCK_SVC",
@@ -62,11 +65,14 @@
       "path": "mods/plugins/lck_svc",
       "bundle": "optional",
       "size": 8548,
-      "crc32": "545ea33f",
-      "sha256": "93dd312ed869dc5158c3f60b51365dad6f2b4359336c66c1875b998ae1ac9322",
-      "git_commit": "1cfc7f6",
+      "crc32": "a79cfb80",
+      "sha256": "c4bfdaec15d0344e18f3ae5b02ff405db2f4bfc8ceec2f369a8b5fcc23e9edba",
+      "git_commit": "ef74df1",
       "dist_path": "dist/LCK_SVC.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LCK_SVC.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LCK_SVC.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "LITE60",
@@ -92,11 +98,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/mp4lite_4k60",
       "size": 15464,
-      "crc32": "fd991c85",
-      "sha256": "966d3011b0e29555eccbb6cc79502c809635556f7040084675860dcae4e7ffc8",
-      "git_commit": "1cfc7f6",
+      "crc32": "3f2c23ab",
+      "sha256": "6bb6fd88e86d5afd966e3f790fe6d6f2325d1b9b1cece57c59cd11241958aa91",
+      "git_commit": "ef74df1",
       "dist_path": "dist/LITE60.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LITE60.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LITE60.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "CINEA2",
@@ -122,7 +131,11 @@
       "summary": "移植 S1M2E CineLike A2 完整 3D LUT、色调曲线、Full-Range 黑电平与 Q 菜单矢量图标，带卡自动恢复、拔卡回退原厂。",
       "menu_path": "原厂菜单 → 照片格调 → CineLike A2",
       "repo": "https://github.com/LumenIO/lumen",
-      "path": "plugins/cinelike_a2"
+      "path": "plugins/cinelike_a2",
+      "needs_assets": [
+        "dec_v37",
+        "dec_s1m2e"
+      ]
     },
     {
       "plugin_id": "LOGC3",
@@ -148,7 +161,11 @@
       "summary": "移植 S1M2E ARRI LogC3 色彩科学、3DNR/CNR/B2B 完整标定与独立 Path B LUT 缓存键，适合与专业调色工作流无缝衔接。",
       "menu_path": "原厂菜单 → 照片格调 → ARRI LogC3",
       "repo": "https://github.com/LumenIO/lumen",
-      "path": "plugins/arri_logc3"
+      "path": "plugins/arri_logc3",
+      "needs_assets": [
+        "dec_v37",
+        "dec_s1m2e"
+      ]
     },
     {
       "plugin_id": "PRORES",
@@ -178,11 +195,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/prores",
       "size": 7904,
-      "crc32": "c8814db9",
-      "sha256": "c15d07d21ee8ca140758945292116af6768b6a55ee84cdf9b0beedd8718e2d91",
-      "git_commit": "1cfc7f6",
+      "crc32": "83051020",
+      "sha256": "4eb0a970f04d3e7012a75103180851ff156b8bfd041fba3ec304323d3bb01e5e",
+      "git_commit": "ef74df1",
       "dist_path": "dist/PRORES.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PRORES.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PRORES.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "AF_PLUS",
@@ -210,11 +230,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/af_plus",
       "size": 8252,
-      "crc32": "4d396ead",
-      "sha256": "b8d21b66792ddb9d84df0ebba355748d09952b26f714d3ccc60cbb5f6b7b7148",
-      "git_commit": "1cfc7f6",
+      "crc32": "f9d936c2",
+      "sha256": "dfe300846895badeca1b302e01831bc20467d3a1edfb0e987c19b5a4027773e8",
+      "git_commit": "ef74df1",
       "dist_path": "dist/AF_PLUS.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF_PLUS.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF_PLUS.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "DUALFMT",
@@ -240,11 +263,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/dual_format",
       "size": 10368,
-      "crc32": "a6b12fb9",
-      "sha256": "47f72c75ae7b76a9e4a1d3ed34ac11e9fce4aeb2e5bc288d6fbc9b7bfe811748",
-      "git_commit": "1cfc7f6",
+      "crc32": "fd59290d",
+      "sha256": "bc6f8e22ec2bef2d9908f4673dd418595413e60cd73eb9fe06242c91bb92a196",
+      "git_commit": "ef74df1",
       "dist_path": "dist/DUALFMT.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/DUALFMT.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/DUALFMT.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "FLSHFST",
@@ -270,11 +296,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/flash_fast",
       "size": 15120,
-      "crc32": "a0a9969b",
-      "sha256": "ff1ac2dcb97a4411f966a4b518032b8440e3f8b8351492dfae37a1ec68ab951e",
-      "git_commit": "1cfc7f6",
+      "crc32": "1d7e8a25",
+      "sha256": "797a07bf5ec42a398b1f356bcbcdc0f6e8d2ec9edf62dd7a588141dbf0825fea",
+      "git_commit": "ef74df1",
       "dist_path": "dist/FLSHFST.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/FLSHFST.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/FLSHFST.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "ISPCLEAN",
@@ -300,11 +329,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/isp_clean",
       "size": 14452,
-      "crc32": "9b41add0",
-      "sha256": "9d4088107796050b4121a0de2a9e34d613df983ceb8bf7a641e5b19d1be56ed0",
-      "git_commit": "1cfc7f6",
+      "crc32": "b2db148e",
+      "sha256": "edf06626dc464c95b547e5148e254fdf388f4f9b1c7a780d480b27031dd00caf",
+      "git_commit": "ef74df1",
       "dist_path": "dist/ISPCLEAN.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/ISPCLEAN.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/ISPCLEAN.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "SHUTTER",
@@ -332,11 +364,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/shutter_sound",
       "size": 6648,
-      "crc32": "7be2233e",
-      "sha256": "798432f5db4f2cb5533bbac2b2095966fa45e7dcf60ba690249304a75b9a64b2",
-      "git_commit": "1cfc7f6",
+      "crc32": "239f2ce8",
+      "sha256": "46c504b73dd76a6e20c47688e70cca12661666327675b60e321b5563ba4849a9",
+      "git_commit": "ef74df1",
       "dist_path": "dist/SHUTTER.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SHUTTER.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SHUTTER.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "LUTPLUS",
@@ -364,11 +399,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/lut_plus",
       "size": 20360,
-      "crc32": "14d7b991",
-      "sha256": "ac022456873b5a65b39685831bdb429880ac51ddaa3b718b5db2af7834cabe6c",
-      "git_commit": "1cfc7f6",
+      "crc32": "2a41179d",
+      "sha256": "05ea3a8aa024cf3e3ddc7b76c8b24e52818709212aad1c43c975bbde1fef9434",
+      "git_commit": "ef74df1",
       "dist_path": "dist/LUTPLUS.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUTPLUS.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUTPLUS.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "COLORLAB",
@@ -394,11 +432,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/color_lab",
       "size": 24728,
-      "crc32": "b5a1acde",
-      "sha256": "a885ccd4a262fb75a63d0b93702b91f89109a54c9a4f833bbcd04c95a86baa8e",
-      "git_commit": "1cfc7f6",
+      "crc32": "78730907",
+      "sha256": "c2f9cd7b22d1922e50c43ee2c9fb4b3505b2752a8e3f2ceb6a442fc45245ebe0",
+      "git_commit": "ef74df1",
       "dist_path": "dist/COLORLAB.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/COLORLAB.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/COLORLAB.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "M6EVF",
@@ -424,11 +465,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/m6_evf",
       "size": 18660,
-      "crc32": "910b0a57",
-      "sha256": "99b2eb3e66f99a6c5706fbf234bf8c47e9a18feccbedb9e3e762ff4abb5b5799",
-      "git_commit": "1cfc7f6",
+      "crc32": "7c2484bc",
+      "sha256": "01e3bd1edd06ae1e1764102a43b3e4e217637f408a7b8dde387ad30cf9259d64",
+      "git_commit": "ef74df1",
       "dist_path": "dist/M6EVF.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/M6EVF.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/M6EVF.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "REIDSTK",
@@ -460,11 +504,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/reid_stock",
       "size": 52916,
-      "crc32": "cd51dd48",
-      "sha256": "d61af39513a731d7da0477abee4c4d355c33f6d7a6853a04530ac5fab6cb63dc",
-      "git_commit": "1cfc7f6",
+      "crc32": "26ef8f66",
+      "sha256": "48e42f71c4ef047aac0691087e36d420eac78a4c451f96a81832b66a1265f750",
+      "git_commit": "ef74df1",
       "dist_path": "dist/REIDSTK.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDSTK.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDSTK.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "REIDPLUS",
@@ -498,11 +545,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/reid_plus",
       "size": 60604,
-      "crc32": "5865b216",
-      "sha256": "60d7b8f2c27b4e7c345469f5919281bdd98ad3f20ab0d2a8c67e45e31367ecd2",
-      "git_commit": "1cfc7f6",
+      "crc32": "a6fda1fc",
+      "sha256": "e6186068a9f04110c7e4267de4e4a3f13f26306a298fa64bd06841a3f049dd5d",
+      "git_commit": "ef74df1",
       "dist_path": "dist/REIDPLUS.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDPLUS.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDPLUS.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "AIFOCUS",
@@ -530,11 +580,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/ai_focus",
       "size": 24576,
-      "crc32": "6a1aa882",
-      "sha256": "ee42eba58af3608b42fee7c89e579975201ac3337420ded68b024861088a0719",
-      "git_commit": "1cfc7f6",
+      "crc32": "aed8d00d",
+      "sha256": "5bc60759c34c6e8436e7754aed2b1cf2e37e626a518ebaeeb4b72dc8100b1fbc",
+      "git_commit": "ef74df1",
       "dist_path": "dist/AIFOCUS.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AIFOCUS.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AIFOCUS.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "AF65",
@@ -560,11 +613,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/af65_kf2",
       "size": 9636,
-      "crc32": "1d8e81d1",
-      "sha256": "71b1e15c643078380d87454d7a68fc97676a16c1a6447ba9014295d4d84622db",
-      "git_commit": "1cfc7f6",
+      "crc32": "9d60d76d",
+      "sha256": "d717209c75767d69877ae0f49ed8e3a02f97252b6aa11d64e21969f28bf0b39c",
+      "git_commit": "ef74df1",
       "dist_path": "dist/AF65.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF65.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF65.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "REC_MGR",
@@ -592,12 +648,18 @@
       "menu_path": "Lumen → 画质 → 视频规格与码率",
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/rec_mgr",
+      "needs_assets": [
+        "dec_v37"
+      ],
       "size": 122524,
       "crc32": "d36a1c38",
       "sha256": "758c02085188cdf7f995cb0866a09d5786b2ddb26102aa56d7c7c73e5975ad2b",
-      "git_commit": "1cfc7f6",
+      "git_commit": "ef74df1",
       "dist_path": "dist/REC_MGR.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REC_MGR.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REC_MGR.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "USBCDC",
@@ -626,11 +688,14 @@
       "path": "plugins/usb_cdc",
       "bundle": "optional",
       "size": 3504,
-      "crc32": "53ebe956",
-      "sha256": "fc85f8c1ef04a3b456dfce447677d9ec95bf21358afc3c22b1d1e535267670c9",
-      "git_commit": "1cfc7f6",
+      "crc32": "73c75208",
+      "sha256": "6d00161ee56f7f39b9be8ad2c22f687cddfbee706bddd0fd8934b1167a79d7d6",
+      "git_commit": "ef74df1",
       "dist_path": "dist/USBCDC.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/USBCDC.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/USBCDC.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "RAMDUMP",
@@ -657,11 +722,14 @@
       "path": "plugins/ramdump",
       "bundle": "optional",
       "size": 19780,
-      "crc32": "923d2d52",
-      "sha256": "ab1df61f43525e36cc6777bfcd31046c0ff240cf1d190c6538b01184476e78ad",
-      "git_commit": "1cfc7f6",
+      "crc32": "70f7fb97",
+      "sha256": "6a842d8994e42fb127da7c5581a0835ced6af3f7ce3c906b49b5640df5b82e82",
+      "git_commit": "ef74df1",
       "dist_path": "dist/RAMDUMP.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/RAMDUMP.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/RAMDUMP.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "MSHUT",
@@ -687,11 +755,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/shutter_close",
       "size": 4584,
-      "crc32": "753efbdc",
-      "sha256": "f1bd43a813b24f800c35047909ac37e55b897ccfa9f48478e6c9304b95cb7f58",
-      "git_commit": "1cfc7f6",
+      "crc32": "1b380715",
+      "sha256": "9f7848b453f31cd14728e8205f888058b5b443658debdb20efbcc8b0564c4483",
+      "git_commit": "ef74df1",
       "dist_path": "dist/MSHUT.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/MSHUT.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/MSHUT.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "SDBENCH",
@@ -718,11 +789,14 @@
       "path": "plugins/sd_bench",
       "bundle": "optional",
       "size": 16908,
-      "crc32": "5801b1ab",
-      "sha256": "cd2c61054ba1e3679d13dddb0fb40c22a19a64a19f9f03c608cf3d4c9e198d55",
-      "git_commit": "1cfc7f6",
+      "crc32": "e42bffae",
+      "sha256": "c95544985718853b8e018575cfe230046de60d97f88867b9fae96d458560ff71",
+      "git_commit": "ef74df1",
       "dist_path": "dist/SDBENCH.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SDBENCH.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SDBENCH.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     },
     {
       "plugin_id": "AFOPT",
@@ -748,11 +822,14 @@
       "repo": "https://github.com/LumenIO/lumen",
       "path": "plugins/af_opt",
       "size": 12740,
-      "crc32": "f6678f5f",
-      "sha256": "b4a8cfd6e7bc81cc71d769dff0232a1c7d3b2311b5a4536934f9c995029a07d2",
-      "git_commit": "1cfc7f6",
+      "crc32": "883ad1d7",
+      "sha256": "3dbeb48433e155b10d7c5f03ad01cb8c63ce76101e501f4707994b5737efa527",
+      "git_commit": "ef74df1",
       "dist_path": "dist/AFOPT.LMD",
-      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AFOPT.LMD"
+      "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AFOPT.LMD",
+      "release_tag": "v0.3.0-rc1",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "released_at": "2026-12-29T17:36:33+08:00"
     }
   ]
 }

@@ -22,9 +22,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/m6_evf",
   "size": 18660,
-  "crc32": "910b0a57",
-  "sha256": "99b2eb3e66f99a6c5706fbf234bf8c47e9a18feccbedb9e3e762ff4abb5b5799",
-  "git_commit": "1cfc7f6",
+  "crc32": "7c2484bc",
+  "sha256": "01e3bd1edd06ae1e1764102a43b3e4e217637f408a7b8dde387ad30cf9259d64",
+  "git_commit": "ef74df1",
   "dist_path": "dist/M6EVF.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/M6EVF.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/M6EVF.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

@@ -24,9 +24,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/ai_focus",
   "size": 24576,
-  "crc32": "6a1aa882",
-  "sha256": "ee42eba58af3608b42fee7c89e579975201ac3337420ded68b024861088a0719",
-  "git_commit": "1cfc7f6",
+  "crc32": "aed8d00d",
+  "sha256": "5bc60759c34c6e8436e7754aed2b1cf2e37e626a518ebaeeb4b72dc8100b1fbc",
+  "git_commit": "ef74df1",
   "dist_path": "dist/AIFOCUS.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AIFOCUS.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AIFOCUS.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

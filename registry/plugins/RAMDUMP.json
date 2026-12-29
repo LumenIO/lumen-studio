@@ -23,9 +23,12 @@
   "path": "plugins/ramdump",
   "bundle": "optional",
   "size": 19780,
-  "crc32": "923d2d52",
-  "sha256": "ab1df61f43525e36cc6777bfcd31046c0ff240cf1d190c6538b01184476e78ad",
-  "git_commit": "1cfc7f6",
+  "crc32": "70f7fb97",
+  "sha256": "6a842d8994e42fb127da7c5581a0835ced6af3f7ce3c906b49b5640df5b82e82",
+  "git_commit": "ef74df1",
   "dist_path": "dist/RAMDUMP.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/RAMDUMP.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/RAMDUMP.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }

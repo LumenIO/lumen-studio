@@ -22,9 +22,12 @@
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/photo_style_mgr",
   "size": 30900,
-  "crc32": "ec6c8b23",
-  "sha256": "14dfd52da94e447d36c5a5318499210e8ef65cd1639b1b852fc211f3e016512f",
-  "git_commit": "1cfc7f6",
+  "crc32": "150d2535",
+  "sha256": "0250ee80258f712d3e8885e33e0ebd08b58ed891d402a86e89958f41da817a6f",
+  "git_commit": "ef74df1",
   "dist_path": "dist/PS_MGR.LMD",
-  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PS_MGR.LMD"
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PS_MGR.LMD",
+  "release_tag": "v0.3.0-rc1",
+  "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+  "released_at": "2026-12-29T17:36:33+08:00"
 }
