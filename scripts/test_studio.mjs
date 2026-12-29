@@ -12,11 +12,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 import {
   CORE_RELEASES,
   PLUGIN_CATALOG,
   applyStudioRegistryData,
+  getL1PatchManifest,
   getPluginById,
   getStudioSync,
 } from '../catalog.js';
@@ -26,6 +28,8 @@ import {
   DRIVER_KIT_MANIFEST,
   STOCK_LOADER1_H1_V37,
   SVC_EEP_SIG_INDEX,
+  SVC_KEY_S5M2_SENTINEL_INDEX,
+  SVC_KEY_S5M2_V37_INDEX,
   SVC_PID_NORMAL,
   SVC_PID_SERVICE,
   SVC_RTOS_INSN_EXPECT,
@@ -38,6 +42,7 @@ import {
   classifyLoader1H1,
   crc32,
   deleteRealSdFile,
+  extractS5m2KeyFromLink,
   fetchVerifiedStudioBinary,
   loadSafetyState,
   parseRomBackupTxt,
@@ -50,11 +55,23 @@ import {
   runSvcSigUnlockSelftest,
   runSvcSigUnlockSession,
   scanRealSdDirectory,
+  sha256Hex,
   svcFrameChecksum,
   synthesizeLmdBinary,
   verifyRealSdFirmwareFull,
   writeRealSdFileWithVerify,
 } from '../binary_inspect.js';
+import {
+  PANASONIC_S5M2_FW_URL,
+  S5M2_V37_KEY_SENTINEL_BYTES,
+  aes5CbcDecrypt,
+  aes5CbcEncrypt,
+  base64ToBytes,
+  extractStockV37BinFromFileBytes,
+  lz4CompressHC,
+  lz4DecompressBlock,
+  parseManualS5m2KeyText,
+} from '../l1_patcher.js';
 import {
   buildActiveLumenMenu,
   renderFullCameraPreview,
@@ -67,7 +84,9 @@ const STUDIO_ROOT = path.resolve(__dirname, '..');
 function testRegistryHydration() {
   const indexDoc = JSON.parse(fs.readFileSync(path.join(STUDIO_ROOT, 'registry/index.json'), 'utf-8'));
   const syncDoc = JSON.parse(fs.readFileSync(path.join(STUDIO_ROOT, 'registry/studio_sync.json'), 'utf-8'));
-  applyStudioRegistryData(indexDoc, syncDoc);
+  const l1Doc = JSON.parse(fs.readFileSync(path.join(STUDIO_ROOT, 'registry/l1_patch.json'), 'utf-8'));
+  applyStudioRegistryData(indexDoc, syncDoc, l1Doc);
+  assert.ok(getL1PatchManifest() && getL1PatchManifest().schema === 'lumen-s5m2-v37-pure-l1-v1', 'l1_patch.json hydrated');
 
   assert.ok(PLUGIN_CATALOG.length >= 24, `expected >=24 plugins, got ${PLUGIN_CATALOG.length}`);
   const sdbench = getPluginById('SDBENCH');
@@ -615,6 +634,169 @@ async function testCalibrationBackupAndSafetyState() {
   console.log('  [PASS] calibration backup (ROM BACKUP + WebUSB 0x75 resume) & browser-local first-flash state');
 }
 
+async function testPureL1PatcherCryptoLz4AndKeySchemes() {
+  // 1) Verify registry/l1_patch.json open-source sd_loader manifest
+  const l1Doc = JSON.parse(fs.readFileSync(path.join(STUDIO_ROOT, 'registry/l1_patch.json'), 'utf-8'));
+  assert.equal(l1Doc.schema, 'lumen-s5m2-v37-pure-l1-v1');
+  assert.equal(l1Doc.target_fw_hex, '0x0374');
+  assert.equal(l1Doc.output_fw_hex, '0x0380');
+  const loaderBytes = base64ToBytes(l1Doc.loader_b64);
+  assert.equal(loaderBytes.length, l1Doc.loader_size);
+  assert.equal(await sha256Hex(loaderBytes), l1Doc.loader_sha256);
+
+  // 2) AES-5 CBC encrypt/decrypt roundtrip on multi-block payload
+  const syntheticKey = new Uint8Array([0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+  const iv = new Uint8Array([0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0x01]);
+  const plain = new Uint8Array(4096);
+  for (let i = 0; i < plain.length; i++) plain[i] = (i * 73 + 19) & 0xFF;
+  const ct = aes5CbcEncrypt(plain, syntheticKey, iv);
+  assert.notDeepEqual(ct, plain, 'AES-5 encrypts plaintext');
+  const dec = aes5CbcDecrypt(ct, syntheticKey, iv);
+  assert.deepEqual(dec, plain, 'AES-5 decrypt roundtrips bit-for-bit');
+
+  // 3) LZ4-HC compress + decompress roundtrip
+  const lzSrc = new Uint8Array(131072);
+  const phrase = new TextEncoder().encode('LUMIX_S5M2_V37_PURE_L1_SD_LOADER_TEST_BLOCK_');
+  for (let i = 0; i < lzSrc.length; i++) {
+    lzSrc[i] = (i % 512 < 384) ? phrase[i % phrase.length] : ((i * 131) & 0xFF);
+  }
+  const lzPacked = lz4CompressHC(lzSrc, { maxChain: 32, goodLen: 28 });
+  assert.ok(lzPacked.length < lzSrc.length / 2, `LZ4-HC achieved strong compression (${lzPacked.length} / ${lzSrc.length})`);
+  const lzBack = lz4DecompressBlock(lzPacked, lzSrc.length);
+  assert.deepEqual(lzBack, lzSrc, 'LZ4-HC decompress roundtrip exact match');
+
+  // 4) Scheme 1 WebUSB read-only key extraction (V3.7 baseline + 1.0f sentinel + SHA-256 + zero writes)
+  const synSha = await sha256Hex(syntheticKey);
+  const lo = SVC_RTOS_INSN_EXPECT[0] | (SVC_RTOS_INSN_EXPECT[1] << 8);
+  const hi = SVC_RTOS_INSN_EXPECT[2] | (SVC_RTOS_INSN_EXPECT[3] << 8);
+  const noop = async () => {};
+
+  function mkKeyLink({ badBaseline = false, badSentinel = false, badKey = false } = {}) {
+    const q = [];
+    let sawWrite = false;
+    return {
+      get sawWrite() { return sawWrite; },
+      async ctrl() {},
+      async wr(frame) {
+        if (frame[3] !== 0x75) { sawWrite = true; throw new Error('write forbidden'); }
+        const idx = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(4, true);
+        let val = 0;
+        if (idx === SVC_RTOS_INSN_INDEX) val = badBaseline ? 0x9999 : lo;
+        else if (idx === SVC_RTOS_INSN_INDEX + 1) val = badBaseline ? 0x8888 : hi;
+        else if (idx >= SVC_KEY_S5M2_SENTINEL_INDEX && idx < SVC_KEY_S5M2_SENTINEL_INDEX + 4) {
+          const i = idx - SVC_KEY_S5M2_SENTINEL_INDEX;
+          val = badSentinel ? 0xDEAD : (S5M2_V37_KEY_SENTINEL_BYTES[i * 2] | (S5M2_V37_KEY_SENTINEL_BYTES[i * 2 + 1] << 8));
+        } else if (idx >= SVC_KEY_S5M2_V37_INDEX && idx < SVC_KEY_S5M2_V37_INDEX + 8) {
+          const i = idx - SVC_KEY_S5M2_V37_INDEX;
+          val = badKey ? 0x0000 : (syntheticKey[i * 2] | (syntheticKey[i * 2 + 1] << 8));
+        }
+        const rep = new Uint8Array(16);
+        rep.set([0x08, 0x00, 0xFF, 0x36]);
+        new DataView(rep.buffer).setUint16(4, val, true);
+        rep[14] = svcFrameChecksum(rep);
+        q.push(new Uint8Array([0x08]), rep);
+      },
+      async rd(n) { return q.shift().subarray(0, n); },
+    };
+  }
+
+  const okLnk = mkKeyLink();
+  const kRes = await extractS5m2KeyFromLink(okLnk, { delayMs: 0, sleepFn: noop, expectedSha256: synSha });
+  assert.equal(kRes.ok, true);
+  assert.deepEqual(kRes.keyBytes, syntheticKey);
+  assert.equal(okLnk.sawWrite, false);
+
+  await assert.rejects(() => extractS5m2KeyFromLink(mkKeyLink({ badBaseline: true }), { delayMs: 0, sleepFn: noop, expectedSha256: synSha }), /V3\.7/);
+  await assert.rejects(() => extractS5m2KeyFromLink(mkKeyLink({ badSentinel: true }), { delayMs: 0, sleepFn: noop, expectedSha256: synSha }), /哨兵/);
+  await assert.rejects(() => extractS5m2KeyFromLink(mkKeyLink({ badKey: true }), { delayMs: 0, sleepFn: noop, expectedSha256: synSha }), /摘要不匹配/);
+
+  // 5) Scheme 2 offline manual fallback parser (bare hex & multi-model KEYS.md table)
+  const mdSample = '| Model | Key |\n| S9 | 11111111111111111111111111111111 |\n| S5M2 | 00112233445566778899aabbccddeeff |\n';
+  const parsedManual = await parseManualS5m2KeyText(mdSample, synSha);
+  assert.deepEqual(parsedManual.keyBytes, syntheticKey);
+  await assert.rejects(() => parseManualS5m2KeyText('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', synSha), /未能匹配/);
+
+  // 6) Official Panasonic .zip in-memory extractor (STORED + DEFLATE-RAW + fast wrong-size reject)
+  assert.ok(PANASONIC_S5M2_FW_URL.startsWith('https://av.jpn.support.panasonic.com/'));
+  const sampleBin = new Uint8Array(65536);
+  sampleBin.set([0x55, 0x50, 0x44, 0x00], 0);
+  for (let i = 4; i < sampleBin.length; i++) sampleBin[i] = ((i * 29) ^ (i >>> 5)) & 0xFF;
+
+  // Raw pass-through
+  const rawPass = await extractStockV37BinFromFileBytes(sampleBin, 'S5m2_V37.bin', { expectedSize: sampleBin.length });
+  assert.equal(rawPass.fromZip, false);
+  assert.deepEqual(rawPass.bytes, sampleBin);
+
+  // STORED ZIP with nested folder + extra readme
+  const storedZip = buildZipArchive([
+    { path: 'S5m2_V37/README.txt', data: 'Panasonic DC-S5M2 Ver.3.7' },
+    { path: 'S5m2_V37/S5m2_V37.bin', data: sampleBin },
+  ]);
+  const exStored = await extractStockV37BinFromFileBytes(storedZip, 'S5m2_V37.zip', { expectedSize: sampleBin.length });
+  assert.equal(exStored.fromZip, true);
+  assert.equal(exStored.filename, 'S5m2_V37.bin');
+  assert.deepEqual(exStored.bytes, sampleBin);
+
+  // Fast wrong-size rejection directly from Central Directory
+  await assert.rejects(
+    () => extractStockV37BinFromFileBytes(storedZip, 'S5m2_V30.zip', { expectedSize: sampleBin.length + 1024 }),
+    /与松下官方 DC-S5M2 V3\.7/
+  );
+
+  // Real DEFLATE-RAW (method=8) ZIP archive (matching Panasonic official distribution)
+  function buildDeflateZipSingle(entryName, rawBytes) {
+    const nameBytes = new TextEncoder().encode(entryName);
+    const comp = new Uint8Array(zlib.deflateRawSync(rawBytes));
+    const entryCrc = crc32(rawBytes);
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const ldv = new DataView(lh.buffer);
+    ldv.setUint32(0, 0x04034b50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(8, 8, true); // DEFLATE
+    ldv.setUint32(14, entryCrc, true);
+    ldv.setUint32(18, comp.length, true);
+    ldv.setUint32(22, rawBytes.length, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    lh.set(nameBytes, 30);
+
+    const cd = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(cd.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(10, 8, true); // DEFLATE
+    cdv.setUint32(16, entryCrc, true);
+    cdv.setUint32(20, comp.length, true);
+    cdv.setUint32(24, rawBytes.length, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint32(42, 0, true);
+    cd.set(nameBytes, 46);
+
+    const eocd = new Uint8Array(22);
+    const edv = new DataView(eocd.buffer);
+    edv.setUint32(0, 0x06054b50, true);
+    edv.setUint16(8, 1, true);
+    edv.setUint16(10, 1, true);
+    edv.setUint32(12, cd.length, true);
+    edv.setUint32(16, lh.length + comp.length, true);
+
+    const out = new Uint8Array(lh.length + comp.length + cd.length + eocd.length);
+    let o = 0;
+    out.set(lh, o); o += lh.length;
+    out.set(comp, o); o += comp.length;
+    out.set(cd, o); o += cd.length;
+    out.set(eocd, o);
+    return out;
+  }
+  const deflateZip = buildDeflateZipSingle('S5m2_V37.bin', sampleBin);
+  const exDeflate = await extractStockV37BinFromFileBytes(deflateZip, 'S5m2_V37.zip', { expectedSize: sampleBin.length });
+  assert.equal(exDeflate.fromZip, true);
+  assert.equal(exDeflate.filename, 'S5m2_V37.bin');
+  assert.deepEqual(exDeflate.bytes, sampleBin);
+
+  console.log('  [PASS] V3.7 Pure-L1 patcher (AES-5 CBC, LZ4-HC, WebUSB Scheme 1, Scheme 2 & official .zip auto-extract)');
+}
+
 function testUpdAndLoader1Guards() {
   const sdDat = new Uint8Array(129024);
   const blocked = parseUpd(sdDat, 'SD.DAT');
@@ -687,6 +869,7 @@ async function main() {
   await testRealSdStreamingAndManagement();
   testAuxRouting();
   await testCalibrationBackupAndSafetyState();
+  await testPureL1PatcherCryptoLz4AndKeySchemes();
   await testBinaryFetcherAndZipBuilder();
   testCameraPreviewRendering();
   console.log('[test_studio] ALL TESTS PASS');

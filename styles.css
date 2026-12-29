@@ -1484,8 +1484,11 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
     gap: 8px;
     margin-bottom: 12px;
   }
-  .stage-bar { padding: 0 12px; gap: 8px; }
+  .stage-bar { padding: 0 12px; gap: 6px; }
+  .stage-bar-left { gap: 8px; }
+  .stage-title { font-size: 15.5px; }
   .stage-bar-right { gap: 6px; }
+  .stage-bar .seg-btn { padding: 0 7px; font-size: 11.5px; }
   .stage-scroll { padding: 14px 14px 24px; }
   .cmd-trigger { width: 34px; padding: 0; justify-content: center; }
   .cmd-trigger-text, .cmd-trigger .kbd { display: none; }
@@ -2833,6 +2836,107 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .cal-mode-seg { max-width: 100%; }
 
+/* S5M2 V3.7 In-Browser Pure-L1 Patcher Workbench */
+.patch-v37-card {
+  border-radius: var(--rad-lg);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--border-highlight);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.patch-v37-card .usb-unlock-head {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.patch-v37-card .usb-unlock-head-left {
+  min-width: 0;
+  flex: 1;
+}
+.patch-v37-card .usb-unlock-head > .status-dot-tag {
+  flex: none;
+  margin-top: 2px;
+}
+.patch-step-block {
+  padding-top: 13px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.patch-step-block:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.patch-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.patch-step-title {
+  font-size: var(--text-body);
+  font-weight: 650;
+  color: var(--ink);
+}
+.key-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+}
+.stock-drop-compact {
+  padding: 14px 16px;
+  border-radius: var(--rad-md);
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-elevated);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+.stock-drop-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+.stock-helper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  font-size: var(--text-meta);
+}
+.stock-helper-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.stock-helper-links a {
+  text-decoration: none;
+}
+.stock-drop-compact.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.stock-drop-compact.is-ready {
+  border-style: solid;
+  border-color: rgba(45, 212, 130, 0.42);
+  background: var(--ok-soft);
+}
+.stock-drop-compact.is-error {
+  border-style: solid;
+  border-color: rgba(255, 91, 102, 0.45);
+  background: var(--danger-soft);
+}
+
 .conn-risk-note {
   padding: 10px 12px;
   border-radius: var(--rad-sm);
@@ -2848,6 +2952,22 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   .cal-region-grid { grid-template-columns: 1fr; }
   .cal-mode-seg { width: 100%; }
   .cal-mode-seg .seg-btn { flex: 1; padding: 0 8px; }
+  .key-input-row { grid-template-columns: 1fr; }
+  .patch-v37-card .usb-unlock-head { flex-wrap: wrap; }
+  .stock-drop-compact { flex-direction: column; align-items: stretch; }
+  .stock-drop-actions { width: 100%; }
+  .stock-drop-actions > * { width: 100%; justify-content: center; }
+  .patch-v37-card .usb-unlock-actions > * { max-width: 100%; }
+  .patch-v37-card .usb-unlock-actions .btn-primary,
+  .patch-v37-card .usb-unlock-actions .btn-secondary {
+    width: 100%;
+    justify-content: center;
+    white-space: normal;
+    height: auto;
+    min-height: 34px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
   .driver-cmd-row { flex-direction: column; align-items: stretch; }
 }
 

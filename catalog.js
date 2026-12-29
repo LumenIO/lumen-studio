@@ -1193,7 +1193,13 @@ export function getPluginById(id) {
   return PLUGIN_CATALOG.find(p => p.id === key) || null;
 }
 
-export function applyStudioRegistryData(indexDoc, syncDoc) {
+let l1PatchManifestState = null;
+
+export function getL1PatchManifest() {
+  return l1PatchManifestState;
+}
+
+export function applyStudioRegistryData(indexDoc, syncDoc, l1PatchDoc = null) {
   if (indexDoc && Array.isArray(indexDoc.plugins)) {
     const byId = new Map(PLUGIN_CATALOG.map(p => [p.id, p]));
     for (const reg of indexDoc.plugins) {
@@ -1305,19 +1311,24 @@ export function applyStudioRegistryData(indexDoc, syncDoc) {
       if (syncDoc.lumen_commit_date) latest.releasedAt = syncDoc.lumen_commit_date.slice(0, 10);
     }
   }
-  return { catalogCount: PLUGIN_CATALOG.length, sync: studioSyncState };
+  if (l1PatchDoc && typeof l1PatchDoc === 'object' && l1PatchDoc.schema === 'lumen-s5m2-v37-pure-l1-v1') {
+    l1PatchManifestState = l1PatchDoc;
+  }
+  return { catalogCount: PLUGIN_CATALOG.length, sync: studioSyncState, l1Patch: l1PatchManifestState };
 }
 
 export async function loadStudioRegistryData() {
   try {
-    const [idxResp, syncResp] = await Promise.all([
+    const [idxResp, syncResp, l1Resp] = await Promise.all([
       fetch('./registry/index.json', { cache: 'no-store' }).catch(() => null),
       fetch('./registry/studio_sync.json', { cache: 'no-store' }).catch(() => null),
+      fetch('./registry/l1_patch.json', { cache: 'no-store' }).catch(() => null),
     ]);
     const idxDoc = idxResp && idxResp.ok ? await idxResp.json() : null;
     const syncDoc = syncResp && syncResp.ok ? await syncResp.json() : null;
-    return applyStudioRegistryData(idxDoc, syncDoc);
+    const l1Doc = l1Resp && l1Resp.ok ? await l1Resp.json() : null;
+    return applyStudioRegistryData(idxDoc, syncDoc, l1Doc);
   } catch {
-    return { catalogCount: PLUGIN_CATALOG.length, sync: studioSyncState };
+    return { catalogCount: PLUGIN_CATALOG.length, sync: studioSyncState, l1Patch: l1PatchManifestState };
   }
 }

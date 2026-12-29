@@ -17,6 +17,7 @@ const REG_DIR = path.join(STUDIO_ROOT, 'registry');
 const PLUGINS_DIR = path.join(REG_DIR, 'plugins');
 const INDEX_PATH = path.join(REG_DIR, 'index.json');
 const SYNC_PATH = path.join(REG_DIR, 'studio_sync.json');
+const L1_PATCH_PATH = path.join(REG_DIR, 'l1_patch.json');
 
 const VALID_TIERS = new Set(['experimental', 'qemu_verified', 'hw_verified']);
 const VALID_CATS = new Set(['quality', 'shoot', 'display', 'extensions', 'service', 'af']);
@@ -109,6 +110,23 @@ function validateSyncManifest() {
   }
 }
 
+function validateL1PatchManifest() {
+  if (!fs.existsSync(L1_PATCH_PATH)) return;
+  const doc = JSON.parse(fs.readFileSync(L1_PATCH_PATH, 'utf-8'));
+  assert(doc && typeof doc === 'object', 'l1_patch.json: root must be an object');
+  assert(doc.schema === 'lumen-s5m2-v37-pure-l1-v1', `l1_patch.json: unsupported schema ${doc.schema}`);
+  assert(doc.target_fw_hex === '0x0374', 'l1_patch.json: target must be V3.7 (0x0374)');
+  assert(doc.output_fw_hex === '0x0380', 'l1_patch.json: output must be V3.80 (0x0380)');
+  assert(SHA256_RE.test(doc.stock_upd_sha256 || ''), 'l1_patch.json: invalid stock_upd_sha256');
+  assert(SHA256_RE.test(doc.key_sha256 || ''), 'l1_patch.json: invalid key_sha256');
+  assert(!JSON.stringify(doc).toLowerCase().includes('key_hex'), 'l1_patch.json: forbidden plaintext key field');
+  const loaderBytes = Buffer.from(doc.loader_b64 || '', 'base64');
+  assert(loaderBytes.length === doc.loader_size && loaderBytes.length > 0, 'l1_patch.json: loader size mismatch');
+  assert(loaderBytes.length <= (doc.loader_limit - doc.loader_off), 'l1_patch.json: loader exceeds cave limit');
+  const sha = crypto.createHash('sha256').update(loaderBytes).digest('hex');
+  assert(sha === doc.loader_sha256, `l1_patch.json: loader sha256 mismatch (${sha} != ${doc.loader_sha256})`);
+}
+
 function verifyBinary(bytes, filename, expectedId, expectedSha256 = '') {
   if (expectedSha256) {
     const actual = crypto.createHash('sha256').update(bytes).digest('hex');
@@ -146,6 +164,7 @@ async function main() {
 
   entries.sort((a, b) => (a.load_priority ?? 40) - (b.load_priority ?? 40) || a.plugin_id.localeCompare(b.plugin_id));
   validateSyncManifest();
+  validateL1PatchManifest();
 
   let verifiedBins = 0;
   if (args.lmdDir) {

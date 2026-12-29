@@ -79,4 +79,22 @@ const walk = (d) => {
 };
 walk(driversDir);
 
-console.log(`[pages] verified ${ok} same-origin dist/ binaries + ${drvOk} driver kit files`);
+// Verify registry/l1_patch.json (Pure-L1 V3.7 open-source patch manifest)
+const l1Path = path.join(siteDir, 'registry/l1_patch.json');
+if (!fs.existsSync(l1Path)) {
+  throw new Error('Missing registry/l1_patch.json in staged site');
+}
+const l1Doc = JSON.parse(fs.readFileSync(l1Path, 'utf-8'));
+if (l1Doc.schema !== 'lumen-s5m2-v37-pure-l1-v1' || !l1Doc.loader_b64 || !l1Doc.loader_sha256) {
+  throw new Error('Invalid registry/l1_patch.json schema');
+}
+const loaderBuf = Buffer.from(l1Doc.loader_b64, 'base64');
+const actualLoaderSha = crypto.createHash('sha256').update(loaderBuf).digest('hex');
+if (actualLoaderSha !== l1Doc.loader_sha256) {
+  throw new Error(`l1_patch.json loader_sha256 mismatch: ${actualLoaderSha} != ${l1Doc.loader_sha256}`);
+}
+if (!fs.existsSync(path.join(siteDir, 'l1_patcher.js'))) {
+  throw new Error('Missing l1_patcher.js in staged site');
+}
+
+console.log(`[pages] verified ${ok} same-origin dist/ binaries + ${drvOk} driver kit files + V3.7 l1_patch.json (${loaderBuf.length} B)`);

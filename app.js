@@ -13,6 +13,7 @@ import {
   LMET_SPEC_FIELDS,
   PLUGIN_CATALOG,
   VERIFY_TIERS,
+  getL1PatchManifest,
   getPluginById,
   getStudioSync,
   loadStudioRegistryData,
@@ -47,10 +48,12 @@ import {
   routeAuxFileToSdPath,
   runSvcSigUnlockSelftest,
   runWebUsbCalibrationDump,
+  runWebUsbExtractS5m2Key,
   runWebUsbSigUnlock,
   saveSafetyState,
   scanRealSdDirectory,
   serializeListTxt,
+  sha256Hex,
   synthesizeLmdBinary,
   topoSortPlugins,
   verifyRealSdFirmwareFull,
@@ -62,6 +65,16 @@ import {
   wifiUpdateSystem,
   writeRealSdFileWithVerify,
 } from './binary_inspect.js';
+
+import {
+  PANASONIC_S5M2_FW_URL,
+  S5M2_AES5_KEY_SHA256,
+  S5M2_V37_STOCK_SHA256,
+  S5M2_V37_STOCK_SIZE,
+  extractStockV37BinFromFileBytes,
+  parseManualS5m2KeyText,
+  patchS5m2V37PureL1,
+} from './l1_patcher.js';
 
 import {
   LUMEN_CAMERA_THEMES,
@@ -160,10 +173,34 @@ const state = {
   listDirty: false,
 
   // Firmware & WebUSB Signature Unlock state
-  fwSourceMode: 'local', // local | catalog
+  fwSourceMode: 'patch-v37', // patch-v37 | local | catalog
   selectedFwId: FIRMWARE_CATALOG[0].id,
   localFwParsed: null,
   localFwBytes: null,
+  // S5M2 V3.7 In-Browser Pure-L1 Patcher state (key stays strictly in RAM, never persisted!)
+  patchKeyMode: 'webusb', // 'webusb' (Scheme 1) | 'manual' (Scheme 2 fallback)
+  patchKeyBytes: null,    // Uint8Array(16) in RAM only
+  patchKeySource: '',     // 'webusb-camera' | 'manual-hex' | 'manual-file'
+  patchKeyBusy: false,
+  patchKeyLogs: [],
+  stockV37Bytes: null,
+  stockV37Filename: '',
+  stockV37StatusMsg: '',
+  stockV37Error: '',
+  stockV37Checking: false,
+  stockV37CacheMeta: (() => {
+    try {
+      const raw = localStorage.getItem('lumen.studio.stock_v37_cache.v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.sha256 === S5M2_V37_STOCK_SHA256 ? parsed : null;
+    } catch { return null; }
+  })(),
+  stockV37CacheBusy: false,
+  patchBuildBusy: false,
+  patchBuildProgress: null,
+  patchBuildResult: null,
+  patchBuildError: '',
   usbUnlockBusy: false,
   usbUnlockLogs: [],
   usbUnlockResult: null,
@@ -1686,7 +1723,7 @@ function openFirstFlashSafetyModal({ actionLabel, targetName, proceed }) {
 }
 
 async function writeSelectedFirmware({ bypassFirstFlashGate = false } = {}) {
-  const isLocal = state.fwSourceMode === 'local';
+  const isLocal = state.fwSourceMode === 'local' || state.fwSourceMode === 'patch-v37';
   const fw = isLocal ? state.localFwParsed : FIRMWARE_CATALOG.find(f => f.id === state.selectedFwId);
   if (!fw) return;
   if (isLocal && (!fw.valid || !fw.versionOk || !fw.bootChainOk)) {
@@ -1804,6 +1841,307 @@ async function writeSelectedFirmware({ bypassFirstFlashGate = false } = {}) {
       showToast(`/${fw.filename} 已${isWifi ? '经 Wi-Fi 流式' : ''}写入并通过回读校验`);
     },
   });
+}
+
+function clearPatchKeyFromMemory() {
+  if (state.patchKeyBytes instanceof Uint8Array) state.patchKeyBytes.fill(0);
+  state.patchKeyBytes = null;
+  state.patchKeySource = '';
+  state.patchKeyLogs = [];
+  showToast('已清零并销毁浏览器内存中的 AES-5 密钥');
+  state.shouldAnimateStage = false;
+  renderStageContent();
+}
+
+async function extractPatchKeyViaWebUsb() {
+  if (state.patchKeyBusy) return;
+  state.patchKeyBusy = true;
+  state.patchKeyLogs = [`[${new Date().toLocaleTimeString()}] 连接 WebUSB 04DA:2370 只读提取 S5M2 V3.7 AES-5 密钥 (PA 0x4_0F9E6B90)…`];
+  state.shouldAnimateStage = false;
+  renderStageContent();
+  try {
+    const res = await runWebUsbExtractS5m2Key({
+      onLog: (line) => {
+        state.patchKeyLogs.push(line);
+        const el = document.getElementById('patch-key-log');
+        if (el) el.textContent = state.patchKeyLogs.join('\n');
+      },
+    });
+    state.patchKeyBytes = res.keyBytes;
+    state.patchKeySource = 'webusb-camera';
+    showToast('已从本机 V3.7 相机只读载入 16 B 密钥（仅驻留内存）');
+  } catch (err) {
+    if (err.name !== 'NotFoundError') {
+      state.patchKeyLogs.push(`[错误] ${err.message || String(err)}`);
+      showToast(err.message || '从相机读取密钥失败');
+    } else {
+      state.patchKeyLogs.push('[取消] 未选择 USB 设备');
+    }
+  } finally {
+    state.patchKeyBusy = false;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }
+}
+
+async function loadPatchKeyFromManualText(text, sourceLabel = 'manual-hex') {
+  try {
+    const { keyBytes, sha256 } = await parseManualS5m2KeyText(text);
+    state.patchKeyBytes = keyBytes;
+    state.patchKeySource = sourceLabel;
+    state.patchKeyLogs = [
+      `[${new Date().toLocaleTimeString()}] 兜底方案：本地密钥摘要核验通过 (SHA-256=${sha256.slice(0, 12)}… · 仅驻留内存，不上传不落盘)`,
+    ];
+    showToast('本地 S5M2 AES-5 密钥校验通过并载入内存');
+  } catch (err) {
+    state.patchKeyLogs = [`[错误] ${err.message || String(err)}`];
+    showToast(err.message || '密钥格式或摘要校验失败');
+  }
+  state.shouldAnimateStage = false;
+  renderStageContent();
+}
+
+const STOCK_V37_IDB_NAME = 'lumen-studio-stock-cache-v1';
+const STOCK_V37_IDB_STORE = 'stock_fw';
+const STOCK_V37_IDB_KEY = 's5m2_v37';
+const STOCK_V37_CACHE_META_KEY = 'lumen.studio.stock_v37_cache.v1';
+
+function openStockV37Idb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('当前浏览器不支持 IndexedDB 本地缓存'));
+      return;
+    }
+    const req = indexedDB.open(STOCK_V37_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STOCK_V37_IDB_STORE)) {
+        db.createObjectStore(STOCK_V37_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('打开本地 IndexedDB 失败'));
+  });
+}
+
+async function saveStockV37ToLocalCache() {
+  if (!state.stockV37Bytes || state.stockV37CacheBusy) return;
+  state.stockV37CacheBusy = true;
+  state.shouldAnimateStage = false;
+  renderStageContent();
+  try {
+    const db = await openStockV37Idb();
+    const meta = {
+      filename: state.stockV37Filename || 'S5m2_V37.bin',
+      size: state.stockV37Bytes.length,
+      sha256: S5M2_V37_STOCK_SHA256,
+      savedAt: new Date().toISOString(),
+    };
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STOCK_V37_IDB_STORE, 'readwrite');
+      tx.objectStore(STOCK_V37_IDB_STORE).put({ ...meta, bytes: state.stockV37Bytes }, STOCK_V37_IDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('写入 IndexedDB 失败'));
+    });
+    db.close();
+    try { localStorage.setItem(STOCK_V37_CACHE_META_KEY, JSON.stringify(meta)); } catch {}
+    state.stockV37CacheMeta = meta;
+    showToast('已将官方 V3.7 原厂包缓存到本机浏览器（不上传 · 下次免重拖）');
+  } catch (err) {
+    showToast(`本地缓存失败：${err.message || err}`);
+  } finally {
+    state.stockV37CacheBusy = false;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }
+}
+
+async function loadStockV37FromLocalCache() {
+  if (state.stockV37Checking || state.stockV37CacheBusy) return;
+  state.stockV37Checking = true;
+  state.stockV37Error = '';
+  state.stockV37StatusMsg = '正在从本机浏览器缓存读取官方 V3.7…';
+  state.shouldAnimateStage = false;
+  renderStageContent();
+  try {
+    const db = await openStockV37Idb();
+    const rec = await new Promise((resolve, reject) => {
+      const tx = db.transaction(STOCK_V37_IDB_STORE, 'readonly');
+      const req = tx.objectStore(STOCK_V37_IDB_STORE).get(STOCK_V37_IDB_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error('读取缓存失败'));
+    });
+    db.close();
+    if (!rec || !rec.bytes) {
+      try { localStorage.removeItem(STOCK_V37_CACHE_META_KEY); } catch {}
+      state.stockV37CacheMeta = null;
+      throw new Error('本机缓存已被浏览器清理，请重新拖入官网 V3.7 .zip 或 .bin');
+    }
+    const bytes = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes);
+    if (bytes.length !== S5M2_V37_STOCK_SIZE) {
+      throw new Error('本机缓存体积异常，请清除后重新拖入官方 V3.7');
+    }
+    const sha = await sha256Hex(bytes);
+    if (sha !== S5M2_V37_STOCK_SHA256) {
+      throw new Error('本机缓存 SHA-256 校验异常，请清除后重新拖入官方 V3.7');
+    }
+    state.stockV37Bytes = bytes;
+    state.stockV37Filename = rec.filename || 'S5m2_V37.bin';
+    state.patchBuildResult = null;
+    state.patchBuildError = '';
+    showToast(`已从本机浏览器缓存载入官方 V3.7 (${state.stockV37Filename})`);
+  } catch (err) {
+    state.stockV37Error = err.message || String(err);
+    showToast(state.stockV37Error);
+  } finally {
+    state.stockV37Checking = false;
+    state.stockV37StatusMsg = '';
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }
+}
+
+async function clearStockV37LocalCache() {
+  if (state.stockV37CacheBusy) return;
+  state.stockV37CacheBusy = true;
+  try {
+    const db = await openStockV37Idb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STOCK_V37_IDB_STORE, 'readwrite');
+      tx.objectStore(STOCK_V37_IDB_STORE).delete(STOCK_V37_IDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('清除 IndexedDB 失败'));
+    });
+    db.close();
+  } catch {}
+  try { localStorage.removeItem(STOCK_V37_CACHE_META_KEY); } catch {}
+  state.stockV37CacheMeta = null;
+  state.stockV37CacheBusy = false;
+  showToast('已清除本机浏览器中的官方 V3.7 缓存');
+  state.shouldAnimateStage = false;
+  renderStageContent();
+}
+
+async function loadStockV37FirmwareFile(file) {
+  if (!file) return;
+  state.stockV37Checking = true;
+  state.stockV37Error = '';
+  state.stockV37StatusMsg = `正在读取 ${file.name}…`;
+  state.stockV37Bytes = null;
+  state.stockV37Filename = file.name;
+  state.patchBuildResult = null;
+  state.patchBuildError = '';
+  state.shouldAnimateStage = false;
+  renderStageContent();
+
+  try {
+    const isZipName = /\.zip$/i.test(file.name);
+    if (!isZipName && file.size !== S5M2_V37_STOCK_SIZE) {
+      // Peek first 4 bytes in case a ZIP was renamed without .zip suffix
+      const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+      const hasZipMagic = head[0] === 0x50 && head[1] === 0x4B && head[2] === 0x03 && head[3] === 0x04;
+      if (!hasZipMagic) {
+        throw new Error(
+          `文件大小为 ${file.size.toLocaleString()} B，与松下官方 DC-S5M2 V3.7 (${S5M2_V37_STOCK_SIZE.toLocaleString()} B) 不符！` +
+          '本补丁器严格仅支持未经修改的官方 V3.7 原厂包（支持 .zip 或 .bin；如已打好补丁，请切至「导入」）。'
+        );
+      }
+    }
+    const rawBuf = new Uint8Array(await file.arrayBuffer());
+    const extracted = await extractStockV37BinFromFileBytes(rawBuf, file.name, {
+      expectedSize: S5M2_V37_STOCK_SIZE,
+      onProgress: (msg) => {
+        state.stockV37StatusMsg = msg;
+        const badge = document.getElementById('stock-v37-status-badge');
+        if (badge) badge.textContent = msg;
+      },
+    });
+    const bytes = extracted.bytes;
+    if (bytes.length !== S5M2_V37_STOCK_SIZE) {
+      throw new Error(
+        `固件大小为 ${bytes.length.toLocaleString()} B，与松下官方 DC-S5M2 V3.7 (${S5M2_V37_STOCK_SIZE.toLocaleString()} B) 不符！` +
+        '本补丁器严格仅支持官方原厂 V3.7 固件。'
+      );
+    }
+    state.stockV37StatusMsg = '正在校验整包 SHA-256…';
+    const badge = document.getElementById('stock-v37-status-badge');
+    if (badge) badge.textContent = state.stockV37StatusMsg;
+    const sha = await sha256Hex(bytes);
+    if (sha !== S5M2_V37_STOCK_SHA256) {
+      throw new Error(
+        `SHA-256 不匹配官方 DC-S5M2 V3.7（实算 ${sha.slice(0, 12)}…，期望 ${S5M2_V37_STOCK_SHA256.slice(0, 12)}…）。` +
+        '本补丁器严格仅支持官方原厂 V3.7 固件！'
+      );
+    }
+    state.stockV37Bytes = bytes;
+    state.stockV37Filename = extracted.fromZip ? `${extracted.filename} (解自 ${file.name})` : file.name;
+    showToast(
+      extracted.fromZip
+        ? `已自动从 ${file.name} 解压并验真官方 V3.7 (${extracted.filename} · 170.9 MB)`
+        : `官方 S5M2 V3.7 校验通过 (${file.name} · 170.9 MB)`
+    );
+  } catch (err) {
+    state.stockV37Error = err.message || String(err);
+    showToast(state.stockV37Error);
+  } finally {
+    state.stockV37Checking = false;
+    state.stockV37StatusMsg = '';
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }
+}
+
+async function runInBrowserPureL1Patch() {
+  if (state.patchBuildBusy) return;
+  const manifest = getL1PatchManifest();
+  if (!manifest) {
+    showToast('未能加载 registry/l1_patch.json，请刷新页面后重试');
+    return;
+  }
+  if (!state.patchKeyBytes) {
+    showToast('请先通过方案 1（WebUSB 从本机秒读）或方案 2（本地输入）载入 S5M2 密钥');
+    return;
+  }
+  if (!state.stockV37Bytes) {
+    showToast('请先拖入松下官方 DC-S5M2 V3.7 原厂固件文件');
+    return;
+  }
+
+  state.patchBuildBusy = true;
+  state.patchBuildError = '';
+  state.patchBuildResult = null;
+  state.patchBuildProgress = { pct: 2, msg: '准备启动 V3.7 纯 L1 本地补丁流水线…' };
+  state.shouldAnimateStage = false;
+  renderStageContent();
+
+  try {
+    const t0 = performance.now();
+    const res = await patchS5m2V37PureL1({
+      stockBytes: state.stockV37Bytes,
+      keyBytes: state.patchKeyBytes,
+      patchManifest: manifest,
+      outputVersion: 0x0380,
+      onProgress: (pct, msg) => {
+        state.patchBuildProgress = { pct, msg };
+        const fill = document.getElementById('patch-prog-fill');
+        const txt = document.getElementById('patch-prog-text');
+        if (fill) fill.style.width = `${pct}%`;
+        if (txt) txt.textContent = `[${pct}%] ${msg}`;
+      },
+    });
+    const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
+    state.patchBuildResult = { ...res, elapsedSec };
+    state.localFwBytes = res.bytes;
+    state.localFwParsed = res.parsed;
+    showToast(`纯 L1 固件 S5M2_V38.BIN 构建成功 (${elapsedSec}s · CRC32=0x${res.crc32})，可直接写入 SD 卡或下载`);
+  } catch (err) {
+    state.patchBuildError = err.message || String(err);
+    showToast(`构建失败：${state.patchBuildError}`);
+  } finally {
+    state.patchBuildBusy = false;
+    state.shouldAnimateStage = false;
+    renderApp();
+  }
 }
 
 // =========================================================================
@@ -1996,8 +2334,9 @@ function renderStageBar() {
   } else if (state.view === 'firmware') {
     contextualControls = `
       <div class="segmented" role="tablist" aria-label="固件来源">
-        <button class="seg-btn ${state.fwSourceMode === 'local' ? 'is-active' : ''}" data-fw-src="local" type="button">本地导入</button>
-        <button class="seg-btn ${state.fwSourceMode === 'catalog' ? 'is-active' : ''}" data-fw-src="catalog" type="button">规格对照</button>
+        <button class="seg-btn ${state.fwSourceMode === 'patch-v37' ? 'is-active' : ''}" data-fw-src="patch-v37" type="button">V3.7 构建</button>
+        <button class="seg-btn ${state.fwSourceMode === 'local' ? 'is-active' : ''}" data-fw-src="local" type="button">导入</button>
+        <button class="seg-btn ${state.fwSourceMode === 'catalog' ? 'is-active' : ''}" data-fw-src="catalog" type="button">规格</button>
       </div>
     `;
   } else if (state.view === 'inspector') {
@@ -3363,7 +3702,186 @@ function renderFirmwareStage(container, animCls) {
         </div>
       </div>
 
-      ${state.fwSourceMode === 'local' ? `
+      ${state.fwSourceMode === 'patch-v37' ? (() => {
+        const l1Manifest = getL1PatchManifest();
+        const keyReady = Boolean(state.patchKeyBytes);
+        const stockReady = Boolean(state.stockV37Bytes);
+        const built = state.patchBuildResult;
+        const canBuild = Boolean(l1Manifest && keyReady && stockReady && !state.patchBuildBusy);
+        return `
+          <section class="patch-v37-card" id="patch-v37-card" aria-label="官方 S5M2 V3.7 原地构建纯 L1 基座固件">
+            <div class="usb-unlock-head">
+              <div class="usb-unlock-head-left">
+                <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-chip"/></svg>
+                <div style="min-width:0;">
+                  <strong style="font-size:var(--text-sub);">官方 V3.7 原地构建纯 L1 底座（浏览器纯本地生成 S5M2_V38.BIN）</strong>
+                  <div class="muted" style="font-size:var(--text-meta);">仅改 <span class="mono">#6</span>（${l1Manifest ? `${l1Manifest.loader_size} B` : '4 KB'} <span class="mono">sd_loader</span>）与 <span class="mono">#18 eep_fix=1</span>，<span class="mono">01_loader1</span> / <span class="mono">05_program</span> 零改动</div>
+                </div>
+              </div>
+              <span class="status-dot-tag is-info">严格仅支持 DC-S5M2 V3.7</span>
+            </div>
+
+            <div class="usb-unlock-body">
+              <div class="fw-meta-note">
+                <strong>适用范围说明</strong>：本工具<strong>严格仅支持松下官方 DC-S5M2 V3.7 固件</strong>（<span class="mono">0x0374 · 179,207,168 B · SHA-256 ${S5M2_V37_STOCK_SHA256.slice(0, 12)}…</span>），全程在浏览器内存完成，不上传原厂包、不内置任何明文密钥。生成的纯 L1 底座支持 <span class="mono">LUMEN.LMD</span> 与全部 20+ 纯 SD 插件；如需原生 <span class="mono">USB-SSD</span> / <span class="mono">WIFISRV rfs1</span> 或 <span class="mono">focus_plus</span>，请本机运行 <span class="mono">mods/build.py</span> 后切至「导入」。
+              </div>
+
+              <!-- Step A: AES-5 Key (Scheme 1 WebUSB from user's camera + Scheme 2 offline manual fallback) -->
+              <div class="patch-step-block">
+                <div class="patch-step-head">
+                  <span class="patch-step-title">A. 获取 S5M2 V3.7 固件密钥（零硬编码 · 仅驻留本次内存）</span>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="status-dot-tag ${keyReady ? 'is-ok' : 'is-muted'}">
+                      ${keyReady
+                        ? (state.patchKeySource === 'webusb-camera' ? '已从本机读取 (SHA-256 OK)' : '已本地载入 (SHA-256 OK)')
+                        : '待获取密钥'}
+                    </span>
+                    ${keyReady ? `<button class="btn-ghost" id="btn-key-clear" type="button" style="height:24px;padding:0 8px;">清除内存密钥</button>` : ''}
+                    <div class="segmented cal-mode-seg" role="tablist" aria-label="密钥获取方式">
+                      <button class="seg-btn ${state.patchKeyMode === 'webusb' ? 'is-active' : ''}" data-key-mode="webusb" type="button">方案 1：本机秒读 (推荐)</button>
+                      <button class="seg-btn ${state.patchKeyMode === 'manual' ? 'is-active' : ''}" data-key-mode="manual" type="button">方案 2：离线手填兜底</button>
+                    </div>
+                  </div>
+                </div>
+
+                ${state.patchKeyMode === 'webusb' ? `
+                  <p class="muted" style="margin:0;font-size:var(--text-meta);line-height:1.55;">
+                    相机按 <strong>[Playback] + [AF-ON]</strong> 进入服务模式（<span class="mono">04DA:2370</span>）插线后，点击下方按钮经只读 <span class="mono">0x75</span> 先核验 <strong>V3.7 代码基线</strong>（<span class="mono">0x41D1EE8B4</span>）与 <span class="mono">1.0f</span> 哨兵，约 20 ms 即可从本机 DRAM（<span class="mono">0x4_0F9E6B90</span>）读出 16 B 密钥并核对公开摘要（<span class="mono">${S5M2_AES5_KEY_SHA256.slice(0, 12)}…</span>），绝不显示明文或写入存储。
+                  </p>
+                  <div class="usb-unlock-actions">
+                    <button class="btn-secondary btn-sm" id="btn-key-webusb" type="button" ${state.patchKeyBusy ? 'disabled' : ''}>
+                      <svg class="ic" aria-hidden="true"><use href="#ic-key"/></svg>
+                      <span>${state.patchKeyBusy ? '正在读取本机 V3.7 密钥…' : (keyReady ? '重新从本机读取 V3.7 密钥' : '连接 04DA:2370 从本机秒读 V3.7 密钥')}</span>
+                    </button>
+                  </div>
+                ` : `
+                  <p class="muted" style="margin:0;font-size:var(--text-meta);line-height:1.55;">
+                    离线兜底：无需连接相机，可粘贴 32 位十六进制 S5M2 AES-5 密钥，或直接选择本地 <span class="mono">KEY_DC-S5M2.txt</span> / <span class="mono">KEYS.md</span>（自动按公开 SHA-256 匹配 S5M2 条目，绝不上传或保存）。
+                  </p>
+                  <div class="key-input-row">
+                    <input class="inline-input mono" id="input-key-hex" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 32 位十六进制 S5M2 AES-5 密钥…" aria-label="S5M2 AES-5 密钥">
+                    <button class="btn-secondary btn-sm" id="btn-key-apply" type="button">校验载入</button>
+                    <label class="btn-secondary btn-sm" style="cursor:pointer;">
+                      <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+                      <span>导入 .txt / KEYS.md</span>
+                      <input type="file" id="input-key-file" accept=".txt,.md,.TXT,.MD" hidden>
+                    </label>
+                  </div>
+                `}
+                ${state.patchKeyLogs.length ? `<pre class="usb-unlock-log" id="patch-key-log">${esc(state.patchKeyLogs.join('\n'))}</pre>` : ''}
+              </div>
+
+              <!-- Step B: Drop official Panasonic S5M2 V3.7 firmware (.zip or .bin) -->
+              <div class="patch-step-block">
+                <div class="patch-step-head">
+                  <span class="patch-step-title">B. 拖入松下官方原厂 S5M2 V3.7 固件（支持 .zip 直拖自动解压 / .bin）</span>
+                  <span class="status-dot-tag ${stockReady ? 'is-ok' : (state.stockV37Error ? 'is-danger' : 'is-muted')}" id="stock-v37-status-badge">
+                    ${state.stockV37Checking ? esc(state.stockV37StatusMsg || '正在解压 / 校验 SHA-256…') : (stockReady ? '官方 V3.7 验证通过' : (state.stockV37Error ? '版本不符已拒绝' : '等待官方 V3.7'))}
+                  </span>
+                </div>
+                <div class="stock-helper-row">
+                  <span class="muted">按开源与版权规范本页不托管松下原厂包；从松下全画幅官网下载 <strong>DC-S5M2 Ver.3.7</strong> 后，<strong>无需手动解压</strong>可直接拖入 <span class="mono">.zip</span> 或 <span class="mono">.bin</span>。</span>
+                  <div class="stock-helper-links">
+                    <a class="btn-secondary btn-sm" id="btn-panasonic-v37-portal" href="${PANASONIC_S5M2_FW_URL}" target="_blank" rel="noopener noreferrer">
+                      <span>松下官网下载 V3.7 ↗</span>
+                    </a>
+                    ${(!stockReady && state.stockV37CacheMeta) ? `
+                      <button class="btn-secondary btn-sm" id="btn-stock-v37-load-cache" type="button" ${state.stockV37Checking ? 'disabled' : ''}>
+                        <span>从本机缓存载入 (${esc(state.stockV37CacheMeta.filename.split(' ')[0])})</span>
+                      </button>
+                    ` : ''}
+                    ${(stockReady && !state.stockV37CacheMeta) ? `
+                      <button class="btn-ghost" id="btn-stock-v37-save-cache" type="button" ${state.stockV37CacheBusy ? 'disabled' : ''} style="height:28px;padding:0 10px;">
+                        ${state.stockV37CacheBusy ? '正在缓存…' : '缓存到本机浏览器（下次免重拖）'}
+                      </button>
+                    ` : ''}
+                    ${state.stockV37CacheMeta ? `
+                      <button class="btn-ghost" id="btn-stock-v37-clear-cache" type="button" ${state.stockV37CacheBusy ? 'disabled' : ''} style="height:28px;padding:0 10px;">
+                        清除本机缓存
+                      </button>
+                    ` : ''}
+                  </div>
+                </div>
+                <div class="stock-drop-compact ${stockReady ? 'is-ready' : (state.stockV37Error ? 'is-error' : '')}" id="stock-v37-drop">
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-weight:600;font-size:var(--text-body);">
+                      ${stockReady
+                        ? `已锁定官方 V3.7：${esc(state.stockV37Filename)}`
+                        : '拖入松下官网下载的 S5m2_V37.zip 或 S5m2_V37.bin（179,207,168 B）'}
+                    </div>
+                    <div class="mono muted" style="font-size:var(--text-meta);margin-top:2px;">
+                      ${state.stockV37Error
+                        ? `<span class="tone-danger">${esc(state.stockV37Error)}</span>`
+                        : (stockReady
+                          ? `SHA-256=${S5M2_V37_STOCK_SHA256.slice(0, 16)}… · 01_loader1=stock-v37 · 05_program 冻结${state.stockV37CacheMeta ? ' · 已本机缓存' : ''}`
+                          : `自动内存中解压 .zip 并校验 SHA-256 == ${S5M2_V37_STOCK_SHA256.slice(0, 16)}…，非 V3.7 自动拦截`)}
+                    </div>
+                  </div>
+                  <div class="stock-drop-actions">
+                    <label class="btn-secondary btn-sm" style="cursor:pointer;">
+                      <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+                      <span>${stockReady ? '更换文件' : '选择 V3.7 .zip / .bin'}</span>
+                      <input type="file" id="input-stock-v37" accept=".zip,.ZIP,.bin,.BIN,.upd,.UPD" hidden>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Step C: Build & verify S5M2_V38.BIN in browser -->
+              <div class="patch-step-block">
+                <div class="patch-step-head">
+                  <span class="patch-step-title">C. 原地构建并复核 S5M2_V38.BIN（含 LZ4 / AES-5 双回环与引导链门禁）</span>
+                  <span class="mono muted" style="font-size:var(--text-meta);">
+                    ${l1Manifest ? `sd_loader ${l1Manifest.loader_size} B · commit ${esc(l1Manifest.lumen_commit_short || 'synced')}` : '正在加载补丁清单…'}
+                  </span>
+                </div>
+                <div class="usb-unlock-actions">
+                  <button class="btn-primary btn-sm" id="btn-build-pure-l1" type="button" ${canBuild ? '' : 'disabled'}>
+                    <svg class="ic" aria-hidden="true"><use href="#ic-bolt"/></svg>
+                    <span>${state.patchBuildBusy ? '正在本地构建与校验…' : '原地生成 S5M2_V38.BIN（约 3 秒）'}</span>
+                  </button>
+                  ${built ? `
+                    <button class="btn-secondary btn-sm" id="btn-dl-built-l1" type="button">
+                      <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                      <span>下载 S5M2_V38.BIN</span>
+                    </button>
+                    <button class="btn-secondary btn-sm" id="btn-flash-built-l1" type="button">
+                      <span>${isWifiMode() ? '经 Wi-Fi 推送到相机' : '写入 SD 卡根目录并回读'}</span>
+                    </button>
+                  ` : ''}
+                </div>
+
+                ${(state.patchBuildBusy || state.patchBuildProgress) ? `
+                  <div style="display:flex;flex-direction:column;gap:6px;">
+                    <div class="progress-track"><div class="progress-fill" id="patch-prog-fill" style="width:${state.patchBuildProgress?.pct || 0}%;"></div></div>
+                    <div class="cal-prog-meta">
+                      <span class="mono" id="patch-prog-text">[${state.patchBuildProgress?.pct || 0}%] ${esc(state.patchBuildProgress?.msg || '')}</span>
+                    </div>
+                  </div>
+                ` : ''}
+
+                ${state.patchBuildError ? `<div class="banner-strip is-danger" style="margin:0;"><span>${esc(state.patchBuildError)}</span></div>` : ''}
+
+                ${built ? `
+                  <div class="banner-strip is-ok" style="margin:0;">
+                    <div class="banner-left">
+                      <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-shield"/></svg>
+                      <span>
+                        <strong>S5M2_V38.BIN 已生成并全部通过门禁</strong>（耗时 ${esc(built.elapsedSec)}s）：
+                        <span class="mono">CRC32=0x${esc(built.crc32)}</span> ·
+                        <span class="mono">#6 余量 +${(built.packed06Margin / 1048576).toFixed(2)} MiB</span> ·
+                        <span class="mono">01_loader1=stock-v37</span> ·
+                        <span class="mono">05_program 0 字节改动</span> ·
+                        <span class="mono">eep_fix=+0x1801A=1</span>
+                      </span>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          </section>
+        `;
+      })() : state.fwSourceMode === 'local' ? `
         <div class="dropzone" id="fw-drop">
           <svg class="ic muted" style="width:28px;height:28px;" aria-hidden="true"><use href="#ic-upload"/></svg>
           <h3>拖入本地基座固件 .BIN 或官方盲刷卡 MC8223.upd</h3>
@@ -3533,6 +4051,51 @@ function renderFirmwareStage(container, animCls) {
     renderInspector();
     if (window.innerWidth <= 1024) openMobileInspector();
   }));
+
+  container.querySelectorAll('[data-key-mode]').forEach(btn => btn.addEventListener('click', () => {
+    state.patchKeyMode = btn.dataset.keyMode;
+    if (!state.patchKeyBytes) state.patchKeyLogs = [];
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  document.getElementById('btn-stock-v37-load-cache')?.addEventListener('click', loadStockV37FromLocalCache);
+  document.getElementById('btn-stock-v37-save-cache')?.addEventListener('click', saveStockV37ToLocalCache);
+  document.getElementById('btn-stock-v37-clear-cache')?.addEventListener('click', clearStockV37LocalCache);
+  document.getElementById('btn-key-clear')?.addEventListener('click', clearPatchKeyFromMemory);
+  document.getElementById('btn-key-webusb')?.addEventListener('click', extractPatchKeyViaWebUsb);
+  document.getElementById('btn-key-apply')?.addEventListener('click', () => {
+    const val = document.getElementById('input-key-hex')?.value || '';
+    loadPatchKeyFromManualText(val, 'manual-hex');
+  });
+  document.getElementById('input-key-file')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) await loadPatchKeyFromManualText(await f.text(), 'manual-file');
+  });
+  document.getElementById('input-stock-v37')?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) loadStockV37FirmwareFile(f);
+  });
+  const sdz = document.getElementById('stock-v37-drop');
+  if (sdz) {
+    sdz.addEventListener('dragover', (e) => { e.preventDefault(); sdz.classList.add('is-dragover'); });
+    sdz.addEventListener('dragleave', () => sdz.classList.remove('is-dragover'));
+    sdz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      sdz.classList.remove('is-dragover');
+      const f = e.dataTransfer?.files?.[0];
+      if (f) loadStockV37FirmwareFile(f);
+    });
+  }
+  document.getElementById('btn-build-pure-l1')?.addEventListener('click', runInBrowserPureL1Patch);
+  document.getElementById('btn-dl-built-l1')?.addEventListener('click', () => {
+    if (state.patchBuildResult?.bytes) {
+      downloadBytes(state.patchBuildResult.bytes, 'S5M2_V38.BIN');
+      showToast('已下载本地生成的纯 L1 固件 S5M2_V38.BIN');
+    }
+  });
+  document.getElementById('btn-flash-built-l1')?.addEventListener('click', () => writeSelectedFirmware());
 
   const onFile = async (f) => {
     if (!f) return;
@@ -4179,7 +4742,7 @@ function renderSdInspector(pane) {
 }
 
 function renderFirmwareInspector(pane) {
-  const isLocal = state.fwSourceMode === 'local';
+  const isLocal = state.fwSourceMode === 'local' || state.fwSourceMode === 'patch-v37';
   const fw = isLocal ? state.localFwParsed : FIRMWARE_CATALOG.find(f => f.id === state.selectedFwId);
   const blocked = isLocal && (!fw || fw.blockedSecret || !fw.valid);
   const verOk = !blocked && fw ? (isLocal ? fw.versionOk : fw.gates.minVersionOk) : false;
@@ -4197,7 +4760,7 @@ function renderFirmwareInspector(pane) {
 
     <div class="insp-scroll insp-enter">
       ${!fw || (isLocal && fw.blockedSecret) || (isLocal && fw.error) ? `
-        <p class="${fw?.error ? 'tone-danger' : 'muted'}" style="margin:0;">${fw?.error ? esc(fw.error) : '请在左侧「本地导入」拖入本地打好的 .BIN 或 MC8223.upd 文件，或先使用上方 WebUSB 执行双基线跳签。'}</p>
+        <p class="${fw?.error ? 'tone-danger' : 'muted'}" style="margin:0;">${fw?.error ? esc(fw.error) : '在左侧「V3.7 构建」拖入官方 S5m2_V37.bin 并读取密钥即可原地生成 S5M2_V38.BIN；或切至「导入」加载已打好的 .BIN / MC8223.upd。'}</p>
       ` : `
         <div>
           <div class="mono" style="font-weight:700;font-size:var(--text-sub);">/${esc(fw.filename)}</div>

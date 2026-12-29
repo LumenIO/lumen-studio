@@ -2501,6 +2501,62 @@ export async function runWebUsbCalibrationDump(opts = {}) {
   return withWebUsbServiceLink(opts.onLog, (link) => runCalibrationDumpSession(link, { ...opts, delayMs: 2 }));
 }
 
+// Scheme 1: Extract the 16-byte S5M2 V3.7 AES-5 key directly from the user's own camera DRAM
+// via strictly read-only 0x75 (PA 0x4_0F9E6B90 = 0x07CF35C8, verified on V3.7 05_program.bin).
+// Enforces V3.7 RTOS code baseline + trailing 1.0f sentinel + public SHA-256 verification.
+// NEVER logs, displays, uploads, or persists plaintext key bytes.
+export const SVC_KEY_S5M2_V37_INDEX = 0x07CF35C8;      // PA 0x4_0F9E6B90
+export const SVC_KEY_S5M2_SENTINEL_INDEX = 0x07CF35D0; // PA 0x4_0F9E6BA0 = 01 00 00 00 00 00 80 3f
+const SVC_KEY_S5M2_SENTINEL = new Uint8Array([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F]);
+export const SVC_KEY_S5M2_SHA256 = '6a813558a40be762e944b72e86bacc1aab51c8260068d04b8f3cfc20c1849d92';
+
+export async function extractS5m2KeyFromLink(link, {
+  delayMs = 2,
+  sleepFn = (ms) => new Promise(r => setTimeout(r, ms)),
+  expectedSha256 = SVC_KEY_S5M2_SHA256,
+  onLog = () => {},
+} = {}) {
+  // 1) Verify V3.7 RTOS code baseline (0x41D1EE8B4 == e0 00 00 54)
+  const lo = await svcReadHalfStrict(link, SVC_RTOS_INSN_INDEX, delayMs, sleepFn);
+  const hi = await svcReadHalfStrict(link, SVC_RTOS_INSN_INDEX + 1, delayMs, sleepFn);
+  const insn = new Uint8Array([lo & 0xFF, (lo >> 8) & 0xFF, hi & 0xFF, (hi >> 8) & 0xFF]);
+  const insnHex = hexBytes(insn, 0, 4);
+  if (!insn.every((b, i) => b === SVC_RTOS_INSN_EXPECT[i])) {
+    throw new Error(`安全拦截：相机固件不是 S5M2 V3.7（代码基线实读 ${insnHex}，预期 V3.7 为 e0 00 00 54），拒绝读取密钥窗口`);
+  }
+  onLog(`V3.7 代码基线核验通过 (0x41D1EE8B4 = ${insnHex})`);
+
+  // 2) Verify non-secret trailing 1.0f sentinel at 0x40F9E6BA0..+7
+  const sent = new Uint8Array(8);
+  for (let i = 0; i < 4; i++) {
+    const w = await svcReadHalfStrict(link, SVC_KEY_S5M2_SENTINEL_INDEX + i, delayMs, sleepFn);
+    sent[i * 2] = w & 0xFF;
+    sent[i * 2 + 1] = (w >> 8) & 0xFF;
+  }
+  if (!sent.every((b, i) => b === SVC_KEY_S5M2_SENTINEL[i])) {
+    throw new Error(`安全拦截：0x40F9E6BA0 结构哨兵不匹配 V3.7（实读 ${hexBytes(sent, 0, 8)}），已中止读取`);
+  }
+
+  // 3) Read 8 halfwords (16 bytes) at 0x40F9E6B90 strictly read-only
+  const keyBytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i++) {
+    const w = await svcReadHalfStrict(link, SVC_KEY_S5M2_V37_INDEX + i, delayMs, sleepFn);
+    keyBytes[i * 2] = w & 0xFF;
+    keyBytes[i * 2 + 1] = (w >> 8) & 0xFF;
+  }
+  const sha = await sha256Hex(keyBytes);
+  if (sha !== expectedSha256.toLowerCase()) {
+    keyBytes.fill(0);
+    throw new Error(`读取到的 16 字节摘要不匹配 S5M2 V3.7（实算 ${sha.slice(0, 12)}…），已立即清零内存`);
+  }
+  onLog(`已从本机 DRAM 0x40F9E6B90 只读提取 16 B 密钥（SHA-256=${sha.slice(0, 12)}… · 仅驻留内存，不落盘不显示明文）`);
+  return { ok: true, keyBytes, sha256: sha, source: 'webusb-camera' };
+}
+
+export async function runWebUsbExtractS5m2Key({ onLog = () => {} } = {}) {
+  return withWebUsbServiceLink(onLog, (link) => extractS5m2KeyFromLink(link, { delayMs: 2, onLog }));
+}
+
 // Package WebUSB EEPROM dumps or ROM BACKUP TXT files into a verifiable offline ZIP archive
 export async function buildCalibrationBackupZip({
   source = 'rom-backup', // 'webusb-0x75' | 'rom-backup-sd' | 'rom-backup-files'

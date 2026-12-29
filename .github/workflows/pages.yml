@@ -33,7 +33,7 @@ jobs:
           mkdir -p _site/dist
           cp .nojekyll index.html iris.svg styles.css lumen_screen.css \
              app.js binary_inspect.js camera_preview.js catalog.js \
-             extracted_hooks.js lumen_vm.js _site/
+             extracted_hooks.js l1_patcher.js lumen_vm.js _site/
           cp -R assets registry drivers _site/
 
       - name: Bundle verified same-origin dist/ binaries from lumen-builds release
