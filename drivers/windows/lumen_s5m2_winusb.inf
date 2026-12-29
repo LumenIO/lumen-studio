@@ -1,0 +1,45 @@
+; ============================================================================
+; Lumen Studio — Panasonic LUMIX S5M2 USB Service Mode (04DA:2370) WinUSB INF
+; Target: Windows 10 / 11 (x64 & ARM64) — Chrome / Edge WebUSB Support
+; Hardware verified (docs/05-runtime-hw/27):
+;   VID 0x04DA / PID 0x2370, Interface 0 Vendor Class (0xFF / 0xA0 / 0xB0)
+;   Bulk OUT EP 0x01, Bulk IN EP 0x81, Control Doorbell 0x40/0x00
+; License: MIT (LumenIO)
+; ============================================================================
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49F0-BC3D-A4FF138216D6}
+Provider    = %ManufacturerName%
+DriverVer   = 12/29/2026,1.0.0.0
+CatalogFile = lumen_s5m2_winusb.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64,NTarm64
+
+[Standard.NTamd64]
+%DeviceName% = USB_Install, USB\VID_04DA&PID_2370
+
+[Standard.NTarm64]
+%DeviceName% = USB_Install, USB\VID_04DA&PID_2370
+
+[USB_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[USB_Install.HW]
+AddReg = Dev_AddReg
+
+[Dev_AddReg]
+; Required by Chromium WebUSB on Windows to enumerate WinUSB interface 0
+HKR,,DeviceInterfaceGUIDs,0x10000,"{9B5F8B21-6C4E-4B18-8E3A-04DA23700001}"
+
+[Strings]
+ManufacturerName = "LumenIO (Open-Source)"
+DeviceName       = "LUMIX S5M2 USB Service Mode (WinUSB / WebUSB)"

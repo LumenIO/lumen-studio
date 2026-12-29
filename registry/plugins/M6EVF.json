@@ -5,8 +5,12 @@
   "verify_tier": "qemu_verified",
   "category": "display",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 45,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": true,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -16,5 +20,11 @@
   "summary": "在 EVF/LCD 叠加旁轴动态取景框线、可调径向暗角与精准电量百分比，链式挂载 eglSwapBuffers，兼容 THM1 主题色板。",
   "menu_path": "Lumen → 显示 → 旁轴风格取景器",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/m6_evf"
+  "path": "plugins/m6_evf",
+  "size": 18748,
+  "crc32": "4ec81e5f",
+  "sha256": "d7546df6093146bcd5b330e1b07efe2e5b6fa147eed13f88d291a7c33bb07d64",
+  "git_commit": "80c572f",
+  "dist_path": "dist/M6EVF.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/M6EVF.LMD"
 }

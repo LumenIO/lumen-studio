@@ -13,24 +13,41 @@ import {
   LMET_SPEC_FIELDS,
   PLUGIN_CATALOG,
   VERIFY_TIERS,
+  getPluginById,
+  getStudioSync,
+  loadStudioRegistryData,
 } from './catalog.js';
 
 import {
+  BinaryUnavailableError,
+  ZADIG_HOMEPAGE_URL,
+  ZADIG_OFFICIAL_URL,
+  backupRealSdConfigAndLogs,
+  buildDriverKitZip,
+  buildZipArchive,
   checkDependencyAndConflicts,
   connectWebSerialCdc,
   connectWifiDevServer,
+  deleteRealSdFile,
+  detectClientPlatform,
+  fetchVerifiedStudioBinary,
   formatBytes,
   getBrowserCapabilities,
   openRealSdDirectory,
   parseLmod,
   parseUpd,
   resolvePluginCompatibility,
+  routeAuxFileToSdPath,
+  runSvcSigUnlockSelftest,
+  runWebUsbSigUnlock,
   scanRealSdDirectory,
   serializeListTxt,
   synthesizeLmdBinary,
   topoSortPlugins,
+  verifyRealSdFirmwareFull,
   wifiPushPlugin,
   wifiSdDelete,
+  wifiSdGet,
   wifiSdPut,
   wifiStreamFirmware,
   wifiUpdateSystem,
@@ -56,7 +73,7 @@ import {
 
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
 
-const pluginById = new Map(PLUGIN_CATALOG.map(p => [p.id, p]));
+function lookupPlugin(id) { return getPluginById(id); }
 
 // Map each plugin to a bespoke optical/camera domain icon
 function getPluginIcon(plugin) {
@@ -82,9 +99,19 @@ function getPluginIcon(plugin) {
     M6EVF: 'dom-evf',
     DUALFMT: 'ic-card',
     USBCDC: 'ic-usb',
+    RAMDUMP: 'dom-dump',
+    SDBENCH: 'dom-bench',
     LCK_SVC: 'ic-chip',
   };
-  return byId[plugin.id] || 'dom-service';
+  const byCat = {
+    quality: 'dom-color',
+    shoot: 'dom-video',
+    af: 'dom-af',
+    display: 'dom-evf',
+    extensions: 'ic-chip',
+    service: 'dom-service',
+  };
+  return byId[plugin.id] || byCat[plugin.category] || 'dom-service';
 }
 
 // ---- Application State ----
@@ -96,11 +123,12 @@ const state = {
   device: clone(DEMO_PROFILES.modern_abi15),
   realRootHandle: null,
   webSerialConn: null,
+  localLmdOverrides: new Map(), // pluginId -> { bytes, filename, sha256 }
 
   // Market view state
   category: 'all',
-  compatFilter: 'all', // all | compatible | updates | needs_core
-  layoutMode: 'grid',  // grid | list
+  compatFilter: 'all', // all | compatible | updates | hw_verified | ci_built
+  layoutMode: localStorage.getItem('lumen.studio.spa.layout') || 'grid', // grid | list
   search: '',
   selectedPluginId: 'REC_MGR',
   pickedVersionIdx: 0,
@@ -109,23 +137,32 @@ const state = {
   camThemeId: 1, // 石墨暗黑 Graphite (matches docs/01-specs/design/ dark theme 1-to-1)
   camLang: 'zh', // 'zh' | 'en' (live toggles plugin get_item() language!)
   camMaximized: false,
-  camActiveCat: 'shoot',
+  camActiveCat: 'quality',
   camActiveSubKey: null,
   camSurface: 'lumen', // 'lumen' | 'liveview' | 'stock_ps' | 'stock_rec'
   camDrawer: null,
   camOverrides: {},
-  batchIds: new Set(['REC_MGR', 'COLORLAB', 'REIDPLUS', 'M6EVF']), // pre-seeded sample batch users can tweak or clear!
+  batchIds: new Set(['REC_MGR', 'COLORLAB', 'REIDSTK', 'SDBENCH']), // pre-seeded sample batch users can tweak or clear
   previewCustomIds: null, // null = follow SD card enabled; Set = exact batch preview set
   activePresetTag: '',
 
   // SD view state
   sdSelectedId: 'REC_MGR',
+  listDirty: false,
 
-  // Firmware view state
-  fwSourceMode: 'catalog', // catalog | local
+  // Firmware & WebUSB Signature Unlock state
+  fwSourceMode: 'local', // local | catalog
   selectedFwId: FIRMWARE_CATALOG[0].id,
   localFwParsed: null,
   localFwBytes: null,
+  usbUnlockBusy: false,
+  usbUnlockLogs: [],
+  usbUnlockResult: null,
+  driverTab: (() => {
+    const plat = detectClientPlatform();
+    return plat === 'macos' ? 'macos' : (plat === 'linux' ? 'linux' : 'windows');
+  })(),
+  driverDownloading: false,
 
   // Inspector view state
   inspectorMode: 'live', // live | spec
@@ -153,7 +190,90 @@ function getLatestCore() { return CORE_RELEASES[0]; }
 function getInstalled(id) { return state.device.installed.find(x => x.id === id) || null; }
 function isUsbMode() { return state.device.channel === 'sim-cdc' || state.device.channel === 'real-cdc'; }
 function isWifiMode() { return state.device.channel === 'sim-wifi' || state.device.channel === 'real-wifi'; }
+function isRealHardwareChannel() {
+  return state.device.channel === 'real-sd' || state.device.channel === 'real-wifi' || state.device.channel === 'real-cdc';
+}
 function isCoreOutdated() { return !state.device.core.present || state.device.core.abiVer < getLatestCore().abiVer; }
+function hasRealPluginBinary(plugin) {
+  if (!plugin) return false;
+  return Boolean(state.localLmdOverrides.has(plugin.id) || plugin.distPath || plugin.downloadUrl);
+}
+
+async function resolveCoreBlob(coreRel, { requireReal = false } = {}) {
+  const localOv = state.localLmdOverrides.get('LUMEN');
+  const syncCore = getStudioSync().core_binary;
+  const distPath = coreRel.distPath || (coreRel === CORE_RELEASES[0] ? (syncCore?.dist_path || '') : '');
+  const downloadUrl = coreRel.downloadUrl || (coreRel === CORE_RELEASES[0] ? (syncCore?.download_url || '') : '');
+  const expectedSha256 = coreRel.sha256 || (coreRel === CORE_RELEASES[0] ? (syncCore?.sha256 || '') : '');
+
+  try {
+    return await fetchVerifiedStudioBinary({
+      filename: 'LUMEN.LMD',
+      expectedId: 'LUMEN',
+      distPath,
+      downloadUrl,
+      expectedSha256,
+      localOverrideBytes: localOv?.bytes || null,
+      expectLmod: true,
+    });
+  } catch (err) {
+    if (requireReal) throw err;
+    const bytes = synthesizeLmdBinary({
+      pluginId: 'LUMEN', role: 'core', version: coreRel.version,
+      coreAbiMin: 1, coreAbiProvided: coreRel.abiVer, category: 'service',
+      verifyTier: coreRel.verifyTier, loadPriority: 0,
+      titleZh: `LumenCore v${coreRel.version}`, titleEn: `LumenCore ABI v${coreRel.abiVer}`,
+      summary: coreRel.highlights, menuPath: 'Fn / 我的菜单 → Lumen',
+      gitCommit: coreRel.commit, bssSize: 4764,
+    });
+    return { bytes, source: 'sim-demo', sha256: '', crc32: coreRel.crc32, size: bytes.length, parsed: parseLmod(bytes, 'LUMEN.LMD') };
+  }
+}
+
+async function resolvePluginBlob(plugin, ver, { requireReal = false } = {}) {
+  const localOv = state.localLmdOverrides.get(plugin.id);
+  const distPath = ver.distPath || (ver === plugin.versions[0] ? (plugin.distPath || '') : '');
+  const downloadUrl = ver.downloadUrl || (ver === plugin.versions[0] ? (plugin.downloadUrl || '') : '');
+  const expectedSha256 = ver.sha256 || (ver === plugin.versions[0] ? (plugin.sha256 || '') : '');
+
+  try {
+    return await fetchVerifiedStudioBinary({
+      filename: plugin.filename,
+      expectedId: plugin.id,
+      distPath,
+      downloadUrl,
+      expectedSha256,
+      localOverrideBytes: localOv?.bytes || null,
+      expectLmod: true,
+    });
+  } catch (err) {
+    if (requireReal) throw err;
+    const bytes = synthesizeLmdBinary({
+      pluginId: plugin.id, role: plugin.role, version: ver.ver, coreAbiMin: ver.minAbi, coreAbiMax: ver.maxAbi,
+      category: plugin.category, verifyTier: plugin.verifyTier, loadPriority: plugin.loadPriority,
+      fwReqs: plugin.fwReqs, requires: plugin.requires, conflicts: plugin.conflicts, auxFiles: plugin.auxFiles,
+      guardedSetting: plugin.guardedSetting, defaultDisabled: plugin.defaultDisabled,
+      lockedIfDep: plugin.lockedIfDep, hotpushSafe: plugin.hotpushSafe,
+      titleZh: plugin.nameZh, titleEn: plugin.nameEn, summary: plugin.summary, menuPath: plugin.menuPath,
+      gitCommit: ver.commit, bssSize: ver.bss,
+    });
+    return { bytes, source: 'sim-demo', sha256: '', crc32: ver.crc32, size: bytes.length, parsed: parseLmod(bytes, plugin.filename) };
+  }
+}
+
+async function resolveWifisrvBlob({ requireReal = false } = {}) {
+  const wf = getStudioSync().wifisrv_binary;
+  if (!wf?.dist_path && !wf?.download_url) {
+    throw new BinaryUnavailableError('当前同步数据中无 WIFISRV.ELF 二进制记录，请先通过 CI 同步。', { reason: 'missing' });
+  }
+  return fetchVerifiedStudioBinary({
+    filename: 'WIFISRV.ELF',
+    distPath: wf.dist_path || '',
+    downloadUrl: wf.download_url || '',
+    expectedSha256: wf.sha256 || '',
+    expectLmod: false,
+  });
+}
 
 function getUpdatablePlugins() {
   const abi = state.device.core.present ? state.device.core.abiVer : 0;
@@ -294,19 +414,13 @@ async function runVerifiedTransfer({ title, subtitle, steps, onComplete }) {
   }
 }
 
-// ---- Core, Plugin & Firmware Write Actions ----
+// ---- Core, WIFISRV, Plugin, ZIP Export & Firmware Write Actions ----
 async function installCore(coreRel) {
-  const bytes = synthesizeLmdBinary({
-    pluginId: 'LUMEN', role: 'core', version: coreRel.version,
-    coreAbiMin: 1, coreAbiProvided: coreRel.abiVer, category: 'service',
-    verifyTier: coreRel.verifyTier, loadPriority: 0,
-    titleZh: `LumenCore v${coreRel.version}`, titleEn: `LumenCore ABI v${coreRel.abiVer}`,
-    summary: coreRel.highlights, menuPath: 'Fn / 我的菜单 → Lumen',
-    gitCommit: coreRel.commit, bssSize: 4764,
-  });
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
   const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
   const isWifi = isWifiMode();
+  const requireReal = isRealHardwareChannel();
+  let resolved = null;
 
   await runVerifiedTransfer({
     title: `部署 LumenCore v${coreRel.version}`,
@@ -315,34 +429,35 @@ async function installCore(coreRel) {
       : `Core ABI v${coreRel.abiVer} · 纯 SD 卡热更新，零 NAND 刷写`,
     steps: [
       {
-        label: '保护用户 A/B KV (UD_A.BIN / UD_B.BIN) 与既有插件清单',
-        run: async () => { await sleep(150); return '已锁定现有 KV 配置与 LIST.TXT，不触碰机身 NAND'; },
+        label: '获取并校验 LUMEN.LMD（SHA-256 + LMOD + LMET v1）',
+        run: async () => {
+          resolved = await resolveCoreBlob(coreRel, { requireReal });
+          const p = resolved.parsed;
+          const srcLabel = resolved.source === 'sim-demo' ? '离线模拟样本' : `真实编译产物 (${resolved.source})`;
+          return `${srcLabel} · ${formatBytes(resolved.size)} · core_abi=${p?.lmet?.coreAbiProvided || coreRel.abiVer} · CRC32=0x${resolved.crc32}`;
+        },
       },
       {
         label: isWifi ? `经 Wi-Fi /api/v1/update 推送 LUMEN.LMD 至 SD 卡` : `写入 /LUMIX/LUMEN.LMD`,
         run: async (progress) => {
           if (isRealWifi) {
             progress(45, `POST ${state.device.wifiState.baseUrl}/api/v1/update (core)…`);
-            await wifiUpdateSystem(state.device.wifiState.baseUrl, state.device.wifiState.token, 'core', bytes);
+            await wifiUpdateSystem(state.device.wifiState.baseUrl, state.device.wifiState.token, 'core', resolved.bytes);
             return `Wi-Fi 实机 /api/v1/update 写入 /LUMIX/LUMEN.LMD 成功（重启相机生效）`;
           }
           if (isRealSd) {
-            const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], bytes, progress);
+            const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], resolved.bytes, progress);
             return `真实 SD 卡写入并逐字节回读通过 · CRC32=0x${res.crc32}`;
           }
-          await sleep(240);
+          await sleep(220);
           return isWifi
-            ? `Wi-Fi /api/v1/update (target=core) 已落盘 /LUMIX/LUMEN.LMD (${formatBytes(coreRel.size)} · 下次重启生效)`
-            : `已写入 /LUMIX/LUMEN.LMD (${formatBytes(coreRel.size)} · CRC32=0x${coreRel.crc32})`;
+            ? `Wi-Fi /api/v1/update (target=core) 已落盘 /LUMIX/LUMEN.LMD (${formatBytes(resolved.size)} · 下次重启生效)`
+            : `已写入 /LUMIX/LUMEN.LMD (${formatBytes(resolved.size)} · CRC32=0x${resolved.crc32})`;
         },
       },
       {
-        label: '校验 LMOD v1 Slot 4 头与内嵌 LMET v1 核心声明',
-        run: async () => {
-          const p = parseLmod(bytes, 'LUMEN.LMD');
-          await sleep(140);
-          return `核验通过：core_abi_provided=${p.lmet.coreAbiProvided} · semver=v${p.lmet.version} · target_fw=${p.header.targetFw}`;
-        },
+        label: '保护用户 A/B KV (UD_A.BIN / UD_B.BIN) 与既有插件清单',
+        run: async () => { await sleep(120); return '已保留现有 KV 配置与 LIST.TXT，未触碰机身 NAND'; },
       },
     ],
     onComplete: async () => {
@@ -351,8 +466,8 @@ async function installCore(coreRel) {
       } else {
         state.device.core = {
           present: true, filename: 'LUMEN.LMD', version: coreRel.version,
-          abiVer: coreRel.abiVer, targetFw: coreRel.targetFw, crc32: coreRel.crc32,
-          size: coreRel.size, commit: coreRel.commit,
+          abiVer: coreRel.abiVer, targetFw: coreRel.targetFw, crc32: resolved?.crc32 || coreRel.crc32,
+          size: resolved?.size || coreRel.size, commit: coreRel.commit,
           detectSource: `LMET v1 内嵌元数据 (ABI v${coreRel.abiVer})`,
           coreLog: state.device.core.coreLog || `S5M2_CORE_V1 abi=${coreRel.abiVer} seg2=${coreRel.abiVer >= 15 ? 1 : 0}`,
         };
@@ -361,6 +476,171 @@ async function installCore(coreRel) {
         }
       }
       showToast(`LumenCore 已同步至 v${coreRel.version} (ABI v${coreRel.abiVer})`);
+    },
+  });
+}
+
+async function installWifisrv() {
+  const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
+  const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
+  const isWifi = isWifiMode();
+  let resolved = null;
+
+  await runVerifiedTransfer({
+    title: '更新 WIFISRV.ELF（双核 Linux 守护进程）',
+    subtitle: '含 STA/AP 无线模式切换、Wi-Fi 全功能 API 与 LNX5 跨核桥接',
+    steps: [
+      {
+        label: '获取并校验 WIFISRV.ELF (SHA-256)',
+        run: async () => {
+          resolved = await resolveWifisrvBlob({ requireReal: isRealHardwareChannel() });
+          return `已校验真实编译产物 · ${formatBytes(resolved.size)} · SHA-256=${resolved.sha256.slice(0, 12)}…`;
+        },
+      },
+      {
+        label: isWifi ? '经 Wi-Fi /api/v1/update (target=wifisrv) 推送' : '写入 /LUMIX/WIFISRV.ELF',
+        run: async (progress) => {
+          if (isRealWifi) {
+            progress(50, `POST ${state.device.wifiState.baseUrl}/api/v1/update (wifisrv)…`);
+            await wifiUpdateSystem(state.device.wifiState.baseUrl, state.device.wifiState.token, 'wifisrv', resolved.bytes);
+            return 'Wi-Fi 实机已更新 /LUMIX/WIFISRV.ELF（重启生效）';
+          }
+          if (isRealSd) {
+            const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'WIFISRV.ELF'], resolved.bytes, progress);
+            return `真实 SD 卡写入并回读一致 · CRC32=0x${res.crc32}`;
+          }
+          await sleep(220);
+          return `已更新模拟介质 /LUMIX/WIFISRV.ELF (${formatBytes(resolved.size)})`;
+        },
+      },
+    ],
+    onComplete: () => {
+      if (!state.device.auxPresent.includes('\\LUMIX\\WIFISRV.ELF')) {
+        state.device.auxPresent.push('\\LUMIX\\WIFISRV.ELF');
+      }
+      showToast('WIFISRV.ELF 已更新并通过校验');
+    },
+  });
+}
+
+async function attachLocalLmdForPlugin(pluginId, file) {
+  if (!file) return;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const parsed = parseLmod(bytes, file.name);
+    if (!parsed.valid || !parsed.header.innerCrcOk) {
+      showToast(`无效的 .LMD 文件：${parsed.error || 'LMOD 头或 CRC32 校验失败'}`);
+      return;
+    }
+    const detectedId = (parsed.lmet?.pluginId || parsed.header?.modName || file.name.replace(/\.LMD$/i, '')).toUpperCase();
+    const targetId = (pluginId || detectedId).toUpperCase();
+    if (pluginId && detectedId !== targetId) {
+      showToast(`所选文件模块名为 ${detectedId}，与当前目标 ${targetId} 不一致`);
+      return;
+    }
+    state.localLmdOverrides.set(targetId, { bytes, filename: file.name.toUpperCase(), parsed });
+    try {
+      registerLiveLmdBinary(bytes, file.name, { isCustom: !lookupPlugin(targetId) });
+    } catch {}
+    showToast(`已载入本地 ${file.name} (${formatBytes(bytes.length)} · CRC32=0x${parsed.wholeCrc32})，可直接写入真机`);
+    state.shouldAnimateStage = false;
+    renderApp();
+  } catch (err) {
+    showToast(`载入本地 .LMD 失败：${err.message || err}`);
+  }
+}
+
+async function downloadPluginBinary(plugin) {
+  const ver = plugin.versions[state.pickedVersionIdx] || plugin.versions[0];
+  try {
+    const res = await resolvePluginBlob(plugin, ver, { requireReal: true });
+    downloadBytes(res.bytes, plugin.filename);
+    showToast(`已下载真实 ${plugin.filename} (${formatBytes(res.size)} · SHA-256 已校验)`);
+  } catch (err) {
+    showToast(err.message || `无法下载 ${plugin.filename}`);
+  }
+}
+
+async function exportSdZipBundle(idsIterable, { includeWifisrv = true } = {}) {
+  const rawIds = Array.from(idsIterable);
+  const fullSet = new Set(rawIds);
+  for (const id of rawIds) {
+    const p = lookupPlugin(id);
+    for (const req of (p?.requires || [])) fullSet.add(req);
+  }
+  const disableInList = new Set();
+  if (fullSet.has('REIDSTK') && fullSet.has('REIDPLUS')) disableInList.add('REIDSTK');
+
+  const ordered = PLUGIN_CATALOG.filter(p => fullSet.has(p.id));
+  const entries = [];
+  const listEntries = [];
+  const skippedStock = [];
+  const latestCore = getLatestCore();
+
+  await runVerifiedTransfer({
+    title: `打包离线 SD 卡包 LUMIX-SD.zip`,
+    subtitle: `含真实编译 LUMEN.LMD + ${ordered.length} 枚插件 + 拓扑排序 LIST.TXT（全浏览器通用）`,
+    steps: [
+      {
+        label: '获取并校验真实 LUMEN.LMD (Core ABI v15)',
+        run: async () => {
+          const coreRes = await resolveCoreBlob(latestCore, { requireReal: true });
+          entries.push({ path: 'LUMIX/LUMEN.LMD', data: coreRes.bytes });
+          return `已加入 LUMIX/LUMEN.LMD (${formatBytes(coreRes.size)} · SHA-256 OK)`;
+        },
+      },
+      ...(includeWifisrv ? [{
+        label: '附加 WIFISRV.ELF（双核 Wi-Fi / LNX5 守护进程）',
+        run: async () => {
+          try {
+            const wf = await resolveWifisrvBlob({ requireReal: true });
+            entries.push({ path: 'LUMIX/WIFISRV.ELF', data: wf.bytes });
+            return `已加入 LUMIX/WIFISRV.ELF (${formatBytes(wf.size)} · SHA-256 OK)`;
+          } catch {
+            return '跳过 WIFISRV.ELF（当前未部署 dist/WIFISRV.ELF）';
+          }
+        },
+      }] : []),
+      {
+        label: `收集并校验 ${ordered.length} 枚插件 .LMD`,
+        run: async (progress) => {
+          for (let i = 0; i < ordered.length; i++) {
+            const p = ordered[i];
+            const v = p.versions[0];
+            try {
+              const res = await resolvePluginBlob(p, v, { requireReal: true });
+              entries.push({ path: `LUMIX/MODS/${p.filename}`, data: res.bytes });
+              listEntries.push({ id: p.id, enabled: !disableInList.has(p.id) });
+              progress(Math.round(((i + 1) / Math.max(1, ordered.length)) * 100), `已验 ${p.filename} (${formatBytes(res.size)})`);
+            } catch (err) {
+              if (err instanceof BinaryUnavailableError && err.reason === 'stock-asset-local-only') {
+                skippedStock.push(p.id);
+              } else {
+                throw err;
+              }
+            }
+          }
+          const skipNote = skippedStock.length ? `；已跳过需本地固件构建的 ${skippedStock.join(', ')}` : '';
+          return `已校验并打包 ${listEntries.length} 枚真实 .LMD${skipNote}`;
+        },
+      },
+      {
+        label: '生成拓扑排序 LIST.TXT 并导出 LUMIX-SD.zip',
+        run: async () => {
+          const sortedList = topoSortPlugins(listEntries);
+          const listTxt = serializeListTxt(sortedList);
+          entries.push({ path: 'LUMIX/MODS/LIST.TXT', data: new TextEncoder().encode(listTxt) });
+          const zipBytes = buildZipArchive(entries);
+          const tag = getStudioSync().source_tag || getStudioSync().lumen_commit_short || 'studio';
+          downloadBytes(zipBytes, `LUMIX-SD-${tag}.zip`);
+          return `已生成 LUMIX-SD-${tag}.zip (${formatBytes(zipBytes.length)} · ${entries.length} 个文件)，解压到 SD 卡根目录即可使用`;
+        },
+      },
+    ],
+    onComplete: () => {
+      showToast(skippedStock.length
+        ? `已导出 LUMIX-SD.zip（未含本地原厂资产插件：${skippedStock.join(', ')}）`
+        : '已导出 LUMIX-SD.zip，直接解压到 SD 卡根目录即可');
     },
   });
 }
@@ -384,41 +664,35 @@ function upsertInstalled(id, verObj, enabled, crcOvr, sizeOvr) {
 }
 
 async function installPlugin(pluginId, versionObj, opts = {}) {
-  const plugin = pluginById.get(pluginId);
+  const plugin = lookupPlugin(pluginId);
   if (!plugin) return;
   const abi = state.device.core.present ? state.device.core.abiVer : 0;
   const ver = versionObj || resolvePluginCompatibility(plugin, abi, state.device.fwCaps).bestVersion || plugin.versions[0];
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
   const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
   const isWifi = isWifiMode();
-
-  const makeBlob = (p, v) => synthesizeLmdBinary({
-    pluginId: p.id, role: p.role, version: v.ver, coreAbiMin: v.minAbi, coreAbiMax: v.maxAbi,
-    category: p.category, verifyTier: p.verifyTier, loadPriority: p.loadPriority,
-    fwReqs: p.fwReqs, requires: p.requires, conflicts: p.conflicts, auxFiles: p.auxFiles,
-    guardedSetting: p.guardedSetting, defaultDisabled: p.defaultDisabled,
-    lockedIfDep: p.lockedIfDep, hotpushSafe: p.hotpushSafe,
-    titleZh: p.nameZh, titleEn: p.nameEn, summary: p.summary, menuPath: p.menuPath,
-    gitCommit: v.commit, bssSize: v.bss,
-  });
+  const requireReal = isRealHardwareChannel();
 
   if (opts.hotpushOnly) {
-    const bytes = makeBlob(plugin, ver);
-    const parsed = parseLmod(bytes, plugin.filename);
+    let resolved = null;
     if (isWifi) {
       await runVerifiedTransfer({
         title: `Wi-Fi 热推 ${plugin.filename} (仅 RAM)`,
         subtitle: `POST /api/v1/push · X-Persist: 0 · 免拔卡即时生效`,
         steps: [
           {
-            label: '离线 LMOD v2 预检',
-            run: async () => { await sleep(140); return `预检通过：ABI=${parsed.header.abiVer} · code=${parsed.header.codeSize} B · CRC32=0x${parsed.header.hdrCrc32}`; },
+            label: '获取并预检真实 LMOD v2 二进制',
+            run: async () => {
+              resolved = await resolvePluginBlob(plugin, ver, { requireReal });
+              const parsed = resolved.parsed;
+              return `预检通过 (${resolved.source})：ABI=${parsed.header.abiVer} · code=${parsed.header.codeSize} B · CRC32=0x${parsed.header.hdrCrc32}`;
+            },
           },
           {
             label: '发送 POST /api/v1/push (X-Persist: 0)',
             run: async () => {
               if (isRealWifi) {
-                await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, plugin.filename, bytes, false);
+                await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, plugin.filename, resolved.bytes, false);
                 return `Wi-Fi 实机已热重载 ${plugin.filename} 到相机 RAM（不修改 SD 卡）`;
               }
               await sleep(240);
@@ -435,8 +709,12 @@ async function installPlugin(pluginId, versionObj, opts = {}) {
       subtitle: `Lyre SPSC 暂存区 0x1035C0000 · 免拔卡即时生效`,
       steps: [
         {
-          label: '离线 LMOD v2 预检',
-          run: async () => { await sleep(150); return `预检通过：ABI=${parsed.header.abiVer} · code=${parsed.header.codeSize} B · CRC32=0x${parsed.header.hdrCrc32}`; },
+          label: '获取并预检真实 LMOD v2 二进制',
+          run: async () => {
+            resolved = await resolvePluginBlob(plugin, ver, { requireReal });
+            const parsed = resolved.parsed;
+            return `预检通过 (${resolved.source})：ABI=${parsed.header.abiVer} · code=${parsed.header.codeSize} B · CRC32=0x${parsed.header.hdrCrc32}`;
+          },
         },
         {
           label: '经 WebSerial CDC-ACM (04DA:FFFE) 写入暂存区',
@@ -449,7 +727,7 @@ async function installPlugin(pluginId, versionObj, opts = {}) {
             if (state.device.usbState) {
               state.device.usbState.hotActive = true;
               state.device.usbState.hotName = plugin.id;
-              state.device.usbState.hotCrc32 = ver.crc32;
+              state.device.usbState.hotCrc32 = resolved.crc32;
             }
             return `${plugin.id} 已热加载至 hot_slot=63，可在机身直接测试`;
           },
@@ -466,66 +744,66 @@ async function installPlugin(pluginId, versionObj, opts = {}) {
     steps.push({
       label: `升级 LumenCore 至 ABI v${latest.abiVer}`,
       run: async (progress) => {
-        if (isRealSd) {
-          const coreBlob = synthesizeLmdBinary({
-            pluginId: 'LUMEN', role: 'core', version: latest.version,
-            coreAbiMin: 1, coreAbiProvided: latest.abiVer, category: 'service',
-            titleZh: `LumenCore v${latest.version}`, titleEn: 'LumenCore', summary: latest.highlights,
-          });
-          await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], coreBlob, progress);
+        const coreRes = await resolveCoreBlob(latest, { requireReal });
+        if (isRealWifi) {
+          await wifiUpdateSystem(state.device.wifiState.baseUrl, state.device.wifiState.token, 'core', coreRes.bytes);
+        } else if (isRealSd) {
+          await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], coreRes.bytes, progress);
         } else {
-          await sleep(200);
+          await sleep(180);
         }
         state.device.core = {
           present: true, filename: 'LUMEN.LMD', version: latest.version, abiVer: latest.abiVer,
-          targetFw: latest.targetFw, crc32: latest.crc32, size: latest.size, commit: latest.commit,
+          targetFw: latest.targetFw, crc32: coreRes.crc32, size: coreRes.size, commit: latest.commit,
           detectSource: `LMET v1 内嵌元数据 (ABI v${latest.abiVer})`, coreLog: state.device.core.coreLog,
         };
         if (!state.device.fwCaps.includes('EXT_TIER2')) state.device.fwCaps.push('EXT_TIER2');
-        return `LUMEN.LMD 已同步至 v${latest.version} (ABI v${latest.abiVer})`;
+        return `LUMEN.LMD 已同步至 v${latest.version} (ABI v${latest.abiVer} · ${coreRes.source})`;
       },
     });
   }
 
   for (const reqId of plugin.requires) {
     if (!getInstalled(reqId)) {
-      const reqP = pluginById.get(reqId);
+      const reqP = lookupPlugin(reqId);
       if (reqP) {
         const reqV = resolvePluginCompatibility(reqP, state.device.core.abiVer, state.device.fwCaps).bestVersion || reqP.versions[0];
-        const depBytes = makeBlob(reqP, reqV);
         steps.push({
           label: `自动补齐前置依赖 ${reqP.filename}`,
           run: async (progress) => {
-            if (isRealSd) {
-              await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', reqP.filename], depBytes, progress);
+            const depRes = await resolvePluginBlob(reqP, reqV, { requireReal });
+            if (isRealWifi) {
+              await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, reqP.filename, depRes.bytes, true);
+            } else if (isRealSd) {
+              await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', reqP.filename], depRes.bytes, progress);
             } else { await sleep(150); }
-            upsertInstalled(reqP.id, reqV, true);
-            return `已写入前置依赖 /LUMIX/MODS/${reqP.filename} v${reqV.ver}`;
+            upsertInstalled(reqP.id, reqV, true, depRes.crc32, depRes.size);
+            return `已写入前置依赖 /LUMIX/MODS/${reqP.filename} v${reqV.ver} (${depRes.source})`;
           },
         });
       }
     }
   }
 
-  const blob = makeBlob(plugin, ver);
   steps.push({
     label: isWifi ? `经 Wi-Fi 推送并持久化 ${plugin.filename} v${ver.ver}` : `写入 ${plugin.filename} v${ver.ver}`,
     run: async (progress) => {
+      const resBlob = await resolvePluginBlob(plugin, ver, { requireReal });
       if (isRealWifi) {
         progress(45, `POST /api/v1/push (${plugin.filename}, X-Persist: 1)…`);
-        await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, plugin.filename, blob, true);
-        upsertInstalled(plugin.id, ver, true);
-        return `Wi-Fi 实机已热加载并持久化至 /LUMIX/MODS/${plugin.filename}`;
+        await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, plugin.filename, resBlob.bytes, true);
+        upsertInstalled(plugin.id, ver, true, resBlob.crc32, resBlob.size);
+        return `Wi-Fi 实机已热加载并持久化至 /LUMIX/MODS/${plugin.filename} (${resBlob.source} · CRC32=0x${resBlob.crc32})`;
       }
       if (isRealSd) {
-        const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', plugin.filename], blob, progress);
+        const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', plugin.filename], resBlob.bytes, progress);
         upsertInstalled(plugin.id, ver, true, res.crc32, res.size);
-        return `真实 SD 卡写入并逐字节回读一致 · CRC32=0x${res.crc32}`;
+        return `真实 SD 卡写入并逐字节回读一致 (${resBlob.source}) · CRC32=0x${res.crc32}`;
       }
-      await sleep(240);
-      upsertInstalled(plugin.id, ver, true);
+      await sleep(220);
+      upsertInstalled(plugin.id, ver, true, resBlob.crc32, resBlob.size);
       const via = isWifi ? 'Wi-Fi /api/v1/push (X-Persist=1 + 热重载)' : (isUsbMode() ? 'Lyre v1.1 SD 写入' : 'SD 卡目录直写');
-      return `${via}完成 · CRC32=0x${ver.crc32} OK`;
+      return `${via}完成 (${resBlob.source}) · CRC32=0x${resBlob.crc32} OK`;
     },
   });
 
@@ -563,17 +841,562 @@ async function installPlugin(pluginId, versionObj, opts = {}) {
     steps,
     onComplete: async () => {
       if (isRealSd) state.device = await scanRealSdDirectory(state.realRootHandle);
+      state.listDirty = false;
       showToast(`${plugin.filename} v${ver.ver} 已写入并通过校验`);
     },
   });
+}
+
+async function downloadWindowsDriverKit() {
+  if (state.driverDownloading) return;
+  state.driverDownloading = true;
+  state.shouldAnimateStage = false;
+  renderStageContent();
+  try {
+    const zipBytes = await buildDriverKitZip();
+    downloadBytes(zipBytes, 'Lumen-S5M2-WinUSB-Driver.zip');
+    showToast('已下载 Lumen-S5M2-WinUSB-Driver.zip（解压后双击「双击一键配置WinUSB驱动.bat」）');
+  } catch (err) {
+    showToast(`打包 Windows 驱动包失败：${err.message || err}`);
+  } finally {
+    state.driverDownloading = false;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }
+}
+
+async function downloadLinuxUdevRule() {
+  try {
+    const resp = await fetch('./drivers/linux/99-lumen-s5m2.rules', { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const txt = await resp.text();
+    downloadBytes(new TextEncoder().encode(txt.replace(/\r\n/g, '\n')), '99-lumen-s5m2.rules');
+    showToast('已下载 99-lumen-s5m2.rules，安装至 /etc/udev/rules.d/ 后重新插拔相机');
+  } catch (err) {
+    showToast(`下载 Linux udev 规则失败：${err.message || err}`);
+  }
+}
+
+async function runFirmwareUsbSelftest() {
+  if (state.usbUnlockBusy) return;
+  state.usbUnlockBusy = true;
+  state.usbUnlockLogs = [`[${new Date().toLocaleTimeString()}] 开始离线协议与防误写护栏自检（1:1 复刻 s5m2_sig_unlock.py --selftest）…`];
+  state.usbUnlockResult = null;
+  state.shouldAnimateStage = false;
+  renderStageContent();
+  try {
+    await runSvcSigUnlockSelftest((line) => {
+      state.usbUnlockLogs.push(line);
+      const logEl = document.getElementById('usb-unlock-log');
+      if (logEl) logEl.textContent = state.usbUnlockLogs.join('\n');
+    });
+    showToast('WebUSB 协议与双基线防误写自检 4/4 全部通过');
+  } catch (err) {
+    state.usbUnlockLogs.push(`[FAIL] ${err.message || String(err)}`);
+    showToast(`离线自检失败：${err.message || err}`);
+  } finally {
+    state.usbUnlockBusy = false;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }
+}
+
+async function saveCurrentListTxt() {
+  const txt = serializeListTxt(state.device.installed);
+  if (state.device.channel === 'real-wifi' && state.device.wifiState) {
+    await runVerifiedTransfer({
+      title: '经 Wi-Fi 同步 /LUMIX/MODS/LIST.TXT',
+      subtitle: 'POST /api/v1/sd/put · 机内回读 CRC32 校验',
+      steps: [{
+        label: '上传并校验 MODS/LIST.TXT',
+        run: async () => {
+          await wifiSdPut(state.device.wifiState.baseUrl, state.device.wifiState.token, 'MODS/LIST.TXT', new TextEncoder().encode(txt));
+          return `Wi-Fi 实机已同步 /LUMIX/MODS/LIST.TXT (${txt.length} B)`;
+        },
+      }],
+      onComplete: () => {
+        state.listDirty = false;
+        showToast('LIST.TXT 已通过 Wi-Fi 同步至相机 SD 卡');
+      },
+    });
+  } else if (state.device.channel === 'real-sd' && state.realRootHandle) {
+    await runVerifiedTransfer({
+      title: '保存 /LUMIX/MODS/LIST.TXT',
+      steps: [{
+        label: '写入并逐字节回读',
+        run: async (progress) => {
+          const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', 'LIST.TXT'], new TextEncoder().encode(txt), progress);
+          return `LIST.TXT 写入并校验通过 (${res.size} B · CRC32=0x${res.crc32})`;
+        },
+      }],
+      onComplete: () => {
+        state.listDirty = false;
+        showToast('LIST.TXT 已写入真实 SD 卡并通过回读校验');
+      },
+    });
+  } else {
+    state.listDirty = false;
+    showToast(`LIST.TXT 已同步至${isWifiMode() ? ' Wi-Fi 相机 SD 映像' : '当前卡映像'}（相机重启生效）`);
+    state.shouldAnimateStage = false;
+    renderApp();
+  }
+}
+
+async function rescanCurrentSd() {
+  try {
+    if (state.device.channel === 'real-sd' && state.realRootHandle) {
+      const scanned = await scanRealSdDirectory(state.realRootHandle);
+      state.device = scanned;
+      let vmLoaded = 0;
+      for (const it of (scanned.installed || [])) {
+        if (it.rawBytes && it.valid) {
+          try {
+            registerLiveLmdBinary(it.rawBytes, `${it.id}.LMD`, { isCustom: !lookupPlugin(it.id) });
+            vmLoaded++;
+          } catch {}
+        }
+      }
+      state.listDirty = false;
+      state.shouldAnimateStage = false;
+      renderApp();
+      showToast(`已重新扫描 ${scanned.rootHandle.name}：${scanned.installed.length} 枚插件${vmLoaded ? ` (${vmLoaded} 枚已载入预览 VM)` : ''}`);
+    } else if (state.device.channel === 'real-wifi' && state.device.wifiState) {
+      const connected = await connectWifiDevServer(state.device.wifiState.host, state.device.wifiState.token);
+      state.device = connected;
+      state.listDirty = false;
+      state.shouldAnimateStage = false;
+      renderApp();
+      showToast(`已刷新 Wi-Fi 实机 SD 清单（${connected.installed.length} 枚插件）`);
+    } else {
+      state.listDirty = false;
+      showToast('当前为模拟介质；连接真实 SD 卡或 Wi-Fi 后可实时重扫磁盘');
+      renderApp();
+    }
+  } catch (err) {
+    showToast(`重新扫描失败：${err.message || err}`);
+  }
+}
+
+async function importLocalLmdsToSd(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const validated = [];
+  for (const file of files) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const parsed = parseLmod(bytes, file.name);
+    if (!parsed.valid || !parsed.header.innerCrcOk) {
+      showToast(`已拒绝无效文件 ${file.name}：${parsed.error || 'LMOD 头或 CRC32 校验失败'}`);
+      return;
+    }
+    const id = (parsed.lmet?.pluginId || parsed.header?.modName || file.name.replace(/\.LMD$/i, '')).toUpperCase();
+    const isCore = id === 'LUMEN' || file.name.toUpperCase() === 'LUMEN.LMD' || parsed.lmet?.role === 'core';
+    validated.push({
+      id: isCore ? 'LUMEN' : id,
+      filename: isCore ? 'LUMEN.LMD' : `${id}.LMD`,
+      isCore,
+      bytes,
+      parsed,
+    });
+  }
+
+  const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
+  const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
+  const hasPlugin = validated.some(v => !v.isCore);
+
+  await runVerifiedTransfer({
+    title: `导入 ${validated.length} 枚本地 .LMD 至 SD 卡`,
+    subtitle: '严格校验 LMOD v2 + 内层 CRC32，写入并强制逐字节回读',
+    steps: [
+      {
+        label: `写入 ${validated.map(v => v.filename).join(', ')}`,
+        run: async (progress) => {
+          for (let i = 0; i < validated.length; i++) {
+            const v = validated[i];
+            state.localLmdOverrides.set(v.id, { bytes: v.bytes, filename: v.filename, parsed: v.parsed });
+            if (v.isCore) {
+              if (isRealWifi) {
+                await wifiUpdateSystem(state.device.wifiState.baseUrl, state.device.wifiState.token, 'core', v.bytes);
+              } else if (isRealSd) {
+                await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], v.bytes, progress);
+              } else {
+                await sleep(160);
+              }
+              state.device.core = {
+                present: true,
+                filename: 'LUMEN.LMD',
+                version: v.parsed.lmet?.version || '本地版本',
+                abiVer: v.parsed.lmet?.coreAbiProvided || 15,
+                targetFw: v.parsed.header.targetFw,
+                crc32: v.parsed.wholeCrc32,
+                size: v.bytes.length,
+                commit: v.parsed.lmet?.gitCommit || 'local',
+                detectSource: `本地导入 LUMEN.LMD (ABI v${v.parsed.lmet?.coreAbiProvided || 15})`,
+                coreLog: state.device.core.coreLog,
+              };
+            } else {
+              if (isRealWifi) {
+                await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, v.filename, v.bytes, true);
+              } else if (isRealSd) {
+                await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', v.filename], v.bytes, progress);
+              } else {
+                await sleep(140);
+              }
+              try {
+                registerLiveLmdBinary(v.bytes, v.filename, { isCustom: !lookupPlugin(v.id) });
+              } catch {}
+              const cat = lookupPlugin(v.id);
+              const verObj = {
+                ver: v.parsed.lmet?.version || cat?.versions?.[0]?.ver || 'local',
+                minAbi: v.parsed.lmet?.coreAbiMin || 1,
+                hasLmet: Boolean(v.parsed.lmet),
+              };
+              upsertInstalled(v.id, verObj, true, v.parsed.wholeCrc32, v.bytes.length);
+              for (const cid of (cat?.conflicts || [])) {
+                const other = getInstalled(cid);
+                if (other && other.enabled) other.enabled = false;
+              }
+            }
+            progress(Math.round(((i + 1) / validated.length) * 100), `已写入并校验 ${v.filename} (${formatBytes(v.bytes.length)} · CRC32=0x${v.parsed.wholeCrc32})`);
+          }
+          return `已写入 ${validated.length} 枚本地 .LMD 并全部通过校验`;
+        },
+      },
+      ...(hasPlugin ? [{
+        label: '拓扑排序并同步 /LUMIX/MODS/LIST.TXT',
+        run: async (progress) => {
+          state.device.installed = topoSortPlugins(state.device.installed);
+          const txt = serializeListTxt(state.device.installed);
+          if (isRealWifi) {
+            await wifiSdPut(state.device.wifiState.baseUrl, state.device.wifiState.token, 'MODS/LIST.TXT', new TextEncoder().encode(txt));
+          } else if (isRealSd) {
+            await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', 'LIST.TXT'], new TextEncoder().encode(txt), progress);
+          } else {
+            await sleep(120);
+          }
+          return `LIST.TXT 已同步（${state.device.installed.filter(x => x.enabled).length} 启用 / ${state.device.installed.length} 已装）`;
+        },
+      }] : []),
+    ],
+    onComplete: async () => {
+      if (isRealSd) state.device = await scanRealSdDirectory(state.realRootHandle);
+      state.listDirty = false;
+      showToast(`已导入 ${validated.length} 枚本地 .LMD 至 SD 卡`);
+    },
+  });
+}
+
+async function deletePluginFromSd(id) {
+  const dependents = state.device.installed
+    .filter(x => x.enabled && x.id !== id && (lookupPlugin(x.id)?.requires || []).includes(id))
+    .map(x => `${x.id}.LMD`);
+  if (dependents.length) {
+    showToast(`无法移除 ${id}.LMD：当前已启用的 ${dependents.join('、')} 依赖该模块，请先停用或移除依赖项`);
+    return;
+  }
+
+  const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
+  const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState?.supportsSdDelete;
+
+  if (isRealSd) {
+    await runVerifiedTransfer({
+      title: `从真实 SD 卡删除 ${id}.LMD`,
+      subtitle: '删除 /LUMIX/MODS 下的模块文件并同步更新 LIST.TXT（保留 UD_A/UD_B 配置）',
+      steps: [
+        {
+          label: `删除 /LUMIX/MODS/${id}.LMD`,
+          run: async () => {
+            try {
+              await deleteRealSdFile(state.realRootHandle, ['LUMIX', 'MODS', `${id}.LMD`]);
+              return `已从真实 SD 卡移除 /LUMIX/MODS/${id}.LMD`;
+            } catch (err) {
+              if (err.name === 'NotFoundError') return `/LUMIX/MODS/${id}.LMD 已不存在，继续清理 LIST.TXT`;
+              throw err;
+            }
+          },
+        },
+        {
+          label: '更新并回读校验 /LUMIX/MODS/LIST.TXT',
+          run: async (progress) => {
+            const nextInstalled = state.device.installed.filter(x => x.id !== id);
+            const txt = serializeListTxt(nextInstalled);
+            const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', 'LIST.TXT'], new TextEncoder().encode(txt), progress);
+            return `LIST.TXT 已写回并通过校验 (${res.size} B · CRC32=0x${res.crc32})`;
+          },
+        },
+      ],
+      onComplete: async () => {
+        state.device = await scanRealSdDirectory(state.realRootHandle);
+        state.listDirty = false;
+        showToast(`已从真实 SD 卡删除 ${id}.LMD 并同步 LIST.TXT`);
+      },
+    });
+    return;
+  }
+
+  if (isRealWifi) {
+    await runVerifiedTransfer({
+      title: `经 Wi-Fi 删除 ${id}.LMD`,
+      subtitle: 'DFS_Delete + 回写 LIST.TXT',
+      steps: [
+        {
+          label: `Wi-Fi 删除 MODS/${id}.LMD`,
+          run: async () => {
+            await wifiSdDelete(state.device.wifiState.baseUrl, state.device.wifiState.token, `MODS/${id}.LMD`);
+            return `Wi-Fi DFS_Delete 删除 MODS/${id}.LMD 成功`;
+          },
+        },
+        {
+          label: '同步 MODS/LIST.TXT',
+          run: async () => {
+            const nextInstalled = state.device.installed.filter(x => x.id !== id);
+            const txt = serializeListTxt(nextInstalled);
+            await wifiSdPut(state.device.wifiState.baseUrl, state.device.wifiState.token, 'MODS/LIST.TXT', new TextEncoder().encode(txt));
+            state.device.installed = nextInstalled;
+            return 'LIST.TXT 已通过 Wi-Fi 写回';
+          },
+        },
+      ],
+      onComplete: () => {
+        state.listDirty = false;
+        showToast(`已通过 Wi-Fi 删除 ${id}.LMD 并同步 LIST.TXT`);
+      },
+    });
+    return;
+  }
+
+  state.device.installed = state.device.installed.filter(x => x.id !== id);
+  state.listDirty = true;
+  showToast(`已从队列移除 ${id}.LMD（点「保存 LIST.TXT」同步）`);
+  state.shouldAnimateStage = false;
+  renderApp();
+}
+
+async function verifyCurrentSdFirmwareFull() {
+  const fname = state.device.sdFirmware?.filename;
+  if (!fname) return;
+  if (state.device.channel !== 'real-sd' || !state.realRootHandle) {
+    showToast('完整 170.9 MB 流式 CRC32 回读仅适用于已挂载的真实 SD 卡目录');
+    return;
+  }
+  let verifyRes = null;
+  await runVerifiedTransfer({
+    title: `全量校验卡上 /${fname}`,
+    subtitle: '4 MiB 分块流式校验 UPD\\0 头、01_loader1 SHA-256、空引导分区与全量 CRC32',
+    steps: [{
+      label: `流式回读 /${fname}`,
+      run: async (progress) => {
+        verifyRes = await verifyRealSdFirmwareFull(state.realRootHandle, fname, progress);
+        if (!verifyRes.crcOk) {
+          throw new Error(`卡上 CRC32 不匹配！头声明 0x${verifyRes.hdrCrc32}，实算 0x${verifyRes.calcCrc32}，请重新写入固件以防安装器静默拒绝`);
+        }
+        return `全量校验通过：${verifyRes.modelId} ${verifyRes.fwVersion} · ${verifyRes.loader1Stub} · CRC32=0x${verifyRes.calcCrc32}`;
+      },
+    }],
+    onComplete: () => {
+      if (verifyRes && state.device.sdFirmware) {
+        state.device.sdFirmware.crcOk = verifyRes.crcOk;
+        state.device.sdFirmware.crc32 = verifyRes.calcCrc32;
+        state.device.sdFirmware.loader1Ok = verifyRes.loader1Ok;
+        state.device.sdFirmware.loader1Stub = verifyRes.loader1Stub;
+        state.device.sdFirmware.emptyBootPartsOk = verifyRes.emptyBootPartsOk;
+        state.device.sdFirmware.versionOk = verifyRes.versionOk;
+        state.device.sdFirmware.bootGuard = verifyRes.allOk ? 'full-ok' : 'gate-warn';
+      }
+      showToast(verifyRes?.allOk
+        ? `/${fname} 全量 170.9 MB CRC32 与引导链检查全部通过！`
+        : `/${fname} CRC32 一致，但部分门禁需注意（详见右侧检查）`);
+    },
+  });
+}
+
+async function uploadAuxFilesToSd(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const plan = [];
+  try {
+    for (const file of files) {
+      const route = routeAuxFileToSdPath(file.name, file.size);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      plan.push({ file, route, bytes });
+    }
+  } catch (err) {
+    showToast(err.message || String(err));
+    return;
+  }
+
+  const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
+  const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
+
+  await runVerifiedTransfer({
+    title: `写入 ${plan.length} 个配套外部文件`,
+    subtitle: '自动路由至 S5M2 规范目录（LUT/LIST1、SHUTTER、LUMIX）并逐字节回读',
+    steps: plan.map(item => ({
+      label: `写入 ${item.route.label} (${formatBytes(item.bytes.length)})`,
+      run: async (progress) => {
+        if (isRealWifi) {
+          if (item.route.relPath === 'WIFISRV.ELF') {
+            await wifiUpdateSystem(state.device.wifiState.baseUrl, state.device.wifiState.token, 'wifisrv', item.bytes);
+            return `Wi-Fi /api/v1/update 已更新 /LUMIX/WIFISRV.ELF`;
+          }
+          await wifiSdPut(state.device.wifiState.baseUrl, state.device.wifiState.token, item.route.relPath, item.bytes);
+          return `Wi-Fi 已写入 ${item.route.label}`;
+        }
+        if (isRealSd) {
+          const res = await writeRealSdFileWithVerify(state.realRootHandle, item.route.segments, item.bytes, progress);
+          return `真实 SD 卡已写入 ${item.route.label} · CRC32=0x${res.crc32}`;
+        }
+        await sleep(160);
+        return `已写入模拟介质 ${item.route.label} (${formatBytes(item.bytes.length)})`;
+      },
+    })),
+    onComplete: async () => {
+      if (isRealSd) {
+        state.device = await scanRealSdDirectory(state.realRootHandle);
+      } else {
+        for (const item of plan) {
+          const winTag = item.route.label.startsWith('/LUMIX/LUT/')
+            ? '\\LUMIX\\LUT\\LIST1\\*.CUBE'
+            : item.route.label.startsWith('/LUMIX/SHUTTER/')
+              ? '\\LUMIX\\SHUTTER\\*.RAW'
+              : item.route.label.replace(/\//g, '\\');
+          if (!state.device.auxPresent.includes(winTag)) state.device.auxPresent.push(winTag);
+        }
+      }
+      showToast(`已写入 ${plan.length} 个配套文件并完成校验`);
+    },
+  });
+}
+
+async function backupSdConfigAndLogs() {
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  try {
+    if (state.device.channel === 'real-sd' && state.realRootHandle) {
+      const { zipBytes, entries } = await backupRealSdConfigAndLogs(state.realRootHandle);
+      downloadBytes(zipBytes, `Lumen-SD-Backup-${stamp}.zip`);
+      showToast(`已备份 ${entries.length} 个文件 (${entries.map(p => p.split('/').pop()).join(', ')})`);
+      return;
+    }
+    if (state.device.channel === 'real-wifi' && state.device.wifiState?.supportsSdGet) {
+      const files = [];
+      for (const [sdPath, zipPath] of [
+        ['UD_A.BIN', 'LUMIX/UD_A.BIN'],
+        ['UD_B.BIN', 'LUMIX/UD_B.BIN'],
+        ['CORE.LOG', 'LUMIX/CORE.LOG'],
+        ['MODS/LIST.TXT', 'LUMIX/MODS/LIST.TXT'],
+      ]) {
+        try {
+          const res = await wifiSdGet(state.device.wifiState.baseUrl, state.device.wifiState.token, sdPath);
+          if (res.bytes?.length) files.push({ path: zipPath, data: res.bytes });
+        } catch {}
+      }
+      if (!files.length) throw new Error('Wi-Fi 实机暂无可下载的 KV 或日志文件');
+      const zipBytes = buildZipArchive(files);
+      downloadBytes(zipBytes, `Lumen-WiFi-Backup-${stamp}.zip`);
+      showToast(`已通过 Wi-Fi 备份 ${files.length} 个配置文件`);
+      return;
+    }
+    const listTxt = serializeListTxt(state.device.installed) || '# 暂无插件\n';
+    const entries = [{ path: 'LUMIX/MODS/LIST.TXT', data: new TextEncoder().encode(listTxt) }];
+    if (state.device.core.coreLog) {
+      entries.push({ path: 'LUMIX/CORE.LOG', data: new TextEncoder().encode(state.device.core.coreLog) });
+    }
+    const zipBytes = buildZipArchive(entries);
+    downloadBytes(zipBytes, `Lumen-Config-Backup-${stamp}.zip`);
+    showToast(`已导出配置备份 ZIP（${entries.length} 个文件）`);
+  } catch (err) {
+    showToast(`备份失败：${err.message || err}`);
+  }
+}
+
+const BLANK_SD_PRESETS = {
+  all_round: {
+    title: '推荐全能套装',
+    desc: 'LumenCore + WIFISRV + 10 枚高频实测插件（录制规格、调色、LUT+、ReID 追焦、快门提速、卡速测速）',
+    ids: ['REC_MGR', 'COLORLAB', 'LUTPLUS', 'ISPCLEAN', 'AF_PLUS', 'REIDSTK', 'FLSHFST', 'SHUTTER', 'M6EVF', 'DUALFMT', 'SDBENCH'],
+  },
+  cinema: {
+    title: '电影视频套装',
+    desc: 'LumenCore + WIFISRV + MP4 Lite 4K60、ProRes、REC_MGR、LUT+、ISPCLEAN 与 M6 光学框线',
+    ids: ['PS_MGR', 'LITE60', 'PRORES', 'REC_MGR', 'LUTPLUS', 'ISPCLEAN', 'M6EVF'],
+  },
+  af: {
+    title: '人像追焦套装',
+    desc: 'LumenCore + WIFISRV + 八槽追焦、ReID+ 常驻人脸库、AF65/AFOPT、闪光提速与自定义快门音',
+    ids: ['AF_PLUS', 'REIDPLUS', 'AF65', 'AFOPT', 'FLSHFST', 'SHUTTER'],
+  },
+  core_only: {
+    title: '纯净底座（仅 Core + Wi-Fi）',
+    desc: '仅写入 LUMEN.LMD (ABI v15) 与 WIFISRV.ELF，不预装任何功能插件，后续按需挑选',
+    ids: [],
+  },
+};
+
+async function initializeBlankSdCard(presetKey) {
+  const preset = BLANK_SD_PRESETS[presetKey];
+  if (!preset) return;
+  if (preset.ids.length === 0) {
+    await installCore(getLatestCore());
+    if (getStudioSync().wifisrv_binary) {
+      await installWifisrv();
+    }
+    return;
+  }
+  await installBatchPlugins(preset.ids);
+  if (getStudioSync().wifisrv_binary && !state.device.auxPresent.includes('\\LUMIX\\WIFISRV.ELF')) {
+    await installWifisrv();
+  }
+}
+
+async function runFirmwareUsbUnlock(mode) {
+  if (state.usbUnlockBusy) return;
+  state.usbUnlockBusy = true;
+  state.usbUnlockLogs = [`[${new Date().toLocaleTimeString()}] 发起 WebUSB 04DA:2370 (${mode === 'check' ? '只读双基线检测' : mode === 'unlock' ? '跳签解锁 0x0001' : '易失恢复 0x0000'})…`];
+  state.usbUnlockResult = null;
+  state.shouldAnimateStage = false;
+  renderStageContent();
+
+  try {
+    const res = await runWebUsbSigUnlock({
+      mode,
+      onLog: (line) => {
+        state.usbUnlockLogs.push(line);
+        const logEl = document.getElementById('usb-unlock-log');
+        if (logEl) logEl.textContent = state.usbUnlockLogs.join('\n');
+      },
+    });
+    state.usbUnlockResult = { ok: true, ...res };
+    if (mode === 'check') {
+      showToast(res.v37Match
+        ? `双基线检测通过：当前${res.unlocked ? '已跳签 (0x0001)' : '未跳签 (0x0000)'}`
+        : 'V3.7 代码位基线不符，已拒绝写操作');
+    } else if (mode === 'unlock') {
+      state.usbUnlockLogs.push('跳签成功！请【不要关机】，直接拔掉 USB 线，进机身菜单：设置 → 固件版本 → 固件更新。');
+      showToast('跳签成功 (0x0001)！请不断电拔 USB 后直接进菜单刷写基座固件');
+    } else {
+      state.usbUnlockLogs.push('已易失恢复为 0x0000。');
+      showToast('已恢复 0x0000 并回读确认');
+    }
+  } catch (err) {
+    if (err.name !== 'NotFoundError') {
+      state.usbUnlockLogs.push(`[错误] ${err.message || String(err)}`);
+      state.usbUnlockResult = { ok: false, error: err.message || String(err) };
+      showToast(err.message || 'WebUSB 服务模式操作失败');
+    } else {
+      state.usbUnlockLogs.push('[取消] 未选择 USB 设备');
+    }
+  } finally {
+    state.usbUnlockBusy = false;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }
 }
 
 async function writeSelectedFirmware() {
   const isLocal = state.fwSourceMode === 'local';
   const fw = isLocal ? state.localFwParsed : FIRMWARE_CATALOG.find(f => f.id === state.selectedFwId);
   if (!fw) return;
-  if (isLocal && (!fw.valid || !fw.versionOk)) {
-    showToast('当前本地固件未通过版本或 CRC32 门禁，已阻止写入');
+  if (isLocal && (!fw.valid || !fw.versionOk || !fw.bootChainOk)) {
+    showToast('当前本地固件未通过引导链、版本或 CRC32 门禁，已阻止写入');
     return;
   }
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
@@ -587,9 +1410,11 @@ async function writeSelectedFirmware() {
     return;
   }
 
-  if (isRealWifi && (!isLocal || !state.localFwBytes)) {
-    showToast('真实 Wi-Fi 推固件请先在「本地导入」选择电脑上的 .BIN 或 MC8223.UPD 文件');
+  // Strictly refuse fake-writing catalog placeholders onto a REAL SD card or REAL camera!
+  if ((isRealSd || isRealWifi) && (!isLocal || !state.localFwBytes)) {
+    showToast('公开网页不托管松下 .BIN 固件整包；请在「本地导入」选取电脑上打好的 .BIN 或 MC8223.upd 再写入真卡');
     state.fwSourceMode = 'local';
+    state.shouldAnimateStage = false;
     renderApp();
     return;
   }
@@ -768,8 +1593,12 @@ function renderSidebar() {
     `;
   }
 
-  // 4. Bottom Dock
+  // 4. Bottom Dock (CI Sync Status + Core Upgrade + Device Connect)
   const dockEl = document.getElementById('sidebar-dock');
+  const syncInfo = getStudioSync();
+  const syncTag = syncInfo.source_tag || (syncInfo.lumen_commit_short ? `@${syncInfo.lumen_commit_short}` : 'Studio');
+  const ciBuiltCnt = PLUGIN_CATALOG.filter(p => Boolean(p.distPath || p.downloadUrl)).length;
+
   dockEl.innerHTML = `
     ${outdatedCore ? `
       <div class="dock-upgrade">
@@ -779,12 +1608,20 @@ function renderSidebar() {
         </button>
       </div>
     ` : ''}
+    <button class="sync-pill" id="dock-sync-btn" type="button" title="查看 GitHub Actions Release 同步状态、最新提交与公开台账">
+      <span class="sync-pill-left">
+        <svg class="ic tone-ok" aria-hidden="true"><use href="#ic-sync"/></svg>
+        <span class="sync-pill-tag">${esc(syncTag)}</span>
+      </span>
+      <span class="mono">${ciBuiltCnt}/${PLUGIN_CATALOG.length} 可直下</span>
+    </button>
     <button class="btn-secondary btn-sm btn-full" id="dock-conn-btn" type="button">
       <svg class="ic" aria-hidden="true"><use href="#${isWifiMode() ? 'ic-wifi' : 'ic-usb'}"/></svg>
       <span>连接 SD / Wi-Fi / USB</span>
     </button>
   `;
   document.getElementById('dock-upgrade-btn')?.addEventListener('click', () => installCore(latestCore));
+  document.getElementById('dock-sync-btn')?.addEventListener('click', openSyncModal);
   document.getElementById('dock-conn-btn')?.addEventListener('click', openConnModal);
 
   // 5. Mobile Bottom Tab Bar
@@ -811,9 +1648,9 @@ function renderStageBar() {
   const titles = {
     market: '探索插件',
     preview: '机内预览',
-    sd: 'SD 卡与启动队列',
-    firmware: 'SD 固件刷写',
-    inspector: 'LMET 二进制检测器',
+    sd: 'SD 卡管理',
+    firmware: '固件刷写',
+    inspector: '二进制检测',
   };
 
   let contextualControls = '';
@@ -822,8 +1659,13 @@ function renderStageBar() {
       <div class="segmented desktop-seg" role="tablist" aria-label="兼容性筛选">
         <button class="seg-btn ${state.compatFilter === 'all' ? 'is-active' : ''}" data-cf="all" type="button">全部</button>
         <button class="seg-btn ${state.compatFilter === 'compatible' ? 'is-active' : ''}" data-cf="compatible" type="button">兼容</button>
+        <button class="seg-btn ${state.compatFilter === 'hw_verified' ? 'is-active' : ''}" data-cf="hw_verified" type="button">真机已验</button>
+        <button class="seg-btn ${state.compatFilter === 'ci_built' ? 'is-active' : ''}" data-cf="ci_built" type="button">可直下</button>
         <button class="seg-btn ${state.compatFilter === 'updates' ? 'is-active' : ''}" data-cf="updates" type="button">更新${updatables.length ? ` (${updatables.length})` : ''}</button>
       </div>
+      <button class="icon-btn desktop-seg" id="bar-layout-toggle" type="button" title="${state.layoutMode === 'grid' ? '切换列表视图' : '切换卡片网格'}" aria-label="切换视图布局">
+        <svg class="ic" aria-hidden="true"><use href="#${state.layoutMode === 'grid' ? 'ic-list' : 'ic-grid'}"/></svg>
+      </button>
       ${updatables.length > 0 ? `<button class="btn-primary btn-sm" id="bar-update-all" type="button">更新全部</button>` : ''}
     `;
   } else if (state.view === 'preview') {
@@ -837,16 +1679,19 @@ function renderStageBar() {
     `;
   } else if (state.view === 'sd') {
     contextualControls = `
+      <button class="btn-secondary btn-sm" id="bar-export-zip" type="button" ${dev.installed.length === 0 && !dev.core.present ? 'disabled' : ''}>
+        <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg><span>导出 ZIP</span>
+      </button>
       <button class="btn-secondary btn-sm" id="bar-topo-sort" type="button" ${dev.installed.length < 2 ? 'disabled' : ''}>
         <svg class="ic" aria-hidden="true"><use href="#ic-sort"/></svg><span>拓扑排序</span>
       </button>
-      <button class="btn-primary btn-sm" id="bar-save-list" type="button" ${dev.installed.length === 0 ? 'disabled' : ''}>保存 LIST.TXT</button>
+      <button class="btn-primary btn-sm" id="bar-save-list" type="button" ${dev.installed.length === 0 ? 'disabled' : ''}>${state.listDirty ? '保存 LIST.TXT *' : '保存 LIST.TXT'}</button>
     `;
   } else if (state.view === 'firmware') {
     contextualControls = `
       <div class="segmented" role="tablist" aria-label="固件来源">
-        <button class="seg-btn ${state.fwSourceMode === 'catalog' ? 'is-active' : ''}" data-fw-src="catalog" type="button">验证底包</button>
         <button class="seg-btn ${state.fwSourceMode === 'local' ? 'is-active' : ''}" data-fw-src="local" type="button">本地导入</button>
+        <button class="seg-btn ${state.fwSourceMode === 'catalog' ? 'is-active' : ''}" data-fw-src="catalog" type="button">规格对照</button>
       </div>
     `;
   } else if (state.view === 'inspector') {
@@ -914,6 +1759,18 @@ function renderStageBar() {
     renderApp();
   }));
 
+  document.getElementById('bar-layout-toggle')?.addEventListener('click', () => {
+    state.layoutMode = state.layoutMode === 'grid' ? 'list' : 'grid';
+    try { localStorage.setItem('lumen.studio.spa.layout', state.layoutMode); } catch {}
+    state.shouldAnimateStage = false;
+    renderApp();
+  });
+
+  document.getElementById('bar-export-zip')?.addEventListener('click', () => {
+    const enabled = dev.installed.filter(x => x.enabled).map(x => x.id);
+    exportSdZipBundle(enabled.length ? enabled : dev.installed.map(x => x.id));
+  });
+
   document.getElementById('bar-update-all')?.addEventListener('click', async () => {
     const abi = dev.core.present ? dev.core.abiVer : 0;
     for (const p of updatables) {
@@ -924,42 +1781,13 @@ function renderStageBar() {
 
   document.getElementById('bar-topo-sort')?.addEventListener('click', () => {
     state.device.installed = topoSortPlugins(state.device.installed);
-    showToast('已按前置依赖与加载权重完成拓扑排序');
+    state.listDirty = true;
+    showToast('已按前置依赖与加载权重完成拓扑排序（请点击「保存 LIST.TXT」写回卡上）');
     state.shouldAnimateStage = false;
     renderApp();
   });
 
-  document.getElementById('bar-save-list')?.addEventListener('click', async () => {
-    const txt = serializeListTxt(state.device.installed);
-    if (state.device.channel === 'real-wifi' && state.device.wifiState) {
-      await runVerifiedTransfer({
-        title: '经 Wi-Fi 同步 /LUMIX/MODS/LIST.TXT',
-        subtitle: 'POST /api/v1/sd/put · 机内回读 CRC32 校验',
-        steps: [{
-          label: '上传并校验 MODS/LIST.TXT',
-          run: async () => {
-            await wifiSdPut(state.device.wifiState.baseUrl, state.device.wifiState.token, 'MODS/LIST.TXT', new TextEncoder().encode(txt));
-            return `Wi-Fi 实机已同步 /LUMIX/MODS/LIST.TXT (${txt.length} B)`;
-          },
-        }],
-        onComplete: () => showToast('LIST.TXT 已通过 Wi-Fi 同步至相机 SD 卡'),
-      });
-    } else if (state.device.channel === 'real-sd' && state.realRootHandle) {
-      await runVerifiedTransfer({
-        title: '保存 /LUMIX/MODS/LIST.TXT',
-        steps: [{
-          label: '写入并逐字节回读',
-          run: async (progress) => {
-            const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', 'LIST.TXT'], new TextEncoder().encode(txt), progress);
-            return `LIST.TXT 写入并校验通过 (${res.size} B · CRC32=0x${res.crc32})`;
-          },
-        }],
-      });
-    } else {
-      showToast(`LIST.TXT 已同步至${isWifiMode() ? ' Wi-Fi 相机 SD 映像' : '当前卡映像'}（相机重启生效）`);
-      renderInspector();
-    }
-  });
+  document.getElementById('bar-save-list')?.addEventListener('click', saveCurrentListTxt);
 }
 
 function renderStageContent() {
@@ -979,12 +1807,13 @@ const PREVIEW_BUNDLES = {
   cinema:  { label: '电影视频套', ids: ['PS_MGR', 'LITE60', 'CINEA2', 'LOGC3', 'PRORES', 'REC_MGR', 'LUTPLUS'] },
   af:      { label: '人像追焦套', ids: ['AF_PLUS', 'REIDPLUS', 'AF65', 'AFOPT', 'FLSHFST', 'SHUTTER'] },
   color:   { label: '色彩调色套', ids: ['PS_MGR', 'CINEA2', 'LOGC3', 'ISPCLEAN', 'COLORLAB', 'LUTPLUS', 'M6EVF'] },
+  diag:    { label: '诊断测速套', ids: ['SDBENCH', 'RAMDUMP', 'USBCDC', 'DUALFMT'] },
   minimal: { label: '极简日常套', ids: ['ISPCLEAN', 'FLSHFST', 'SHUTTER', 'DUALFMT', 'M6EVF'] },
 };
 
 function getPreviewEnabledIds() {
   const customLiveIds = getLiveRuntimeEntries().filter(e => e.isCustom).map(e => e.id);
-  const allOrder = [...PLUGIN_CATALOG.map(p => p.id), ...customLiveIds.filter(id => !pluginById.has(id))];
+  const allOrder = [...PLUGIN_CATALOG.map(p => p.id), ...customLiveIds.filter(id => !lookupPlugin(id))];
   if (state.previewCustomIds) {
     return allOrder.filter(id => state.previewCustomIds.has(id));
   }
@@ -1030,7 +1859,7 @@ function jumpToPluginPreview(pluginId) {
     state.camActiveSubKey = desc.mounts[0].kind === 'subpage' ? `${pluginId}:0` : null;
   } else {
     state.camActiveSubKey = null;
-    const meta = pluginById.get(pluginId);
+    const meta = lookupPlugin(pluginId);
     const liveTitle = desc?.lmet?.titleZh || desc?.tabTitle;
     showToast(`${liveTitle || meta?.nameZh || `${pluginId}.LMD`} 无菜单选项`);
   }
@@ -1046,8 +1875,9 @@ async function loadDroppedLmdIntoPreview(file) {
       showToast(`无法解析 ${file.name}：${parsed.error || '非有效 LMOD 二进制'}`);
       return;
     }
-    const stem = (parsed.header?.modName || file.name.replace(/\.LMD$/i, '')).toUpperCase();
-    const isCustom = !pluginById.has(stem);
+    const stem = (parsed.lmet?.pluginId || parsed.header?.modName || file.name.replace(/\.LMD$/i, '')).toUpperCase();
+    const isCustom = !lookupPlugin(stem);
+    state.localLmdOverrides.set(stem, { bytes, filename: file.name.toUpperCase(), parsed });
     const entry = registerLiveLmdBinary(bytes, file.name, { isCustom });
     showToast(`已载入 ${entry.filename}`);
     jumpToPluginPreview(entry.id);
@@ -1063,11 +1893,12 @@ async function installBatchPlugins(idsIterable) {
   const isRealSd = state.device.channel === 'real-sd' && state.realRootHandle;
   const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState;
   const isWifi = isWifiMode();
+  const requireReal = isRealHardwareChannel();
 
   // Auto-resolve dependencies
   const fullSet = new Set(rawIds);
   for (const id of rawIds) {
-    const p = pluginById.get(id);
+    const p = lookupPlugin(id);
     for (const req of (p?.requires || [])) fullSet.add(req);
   }
   // Resolve REIDSTK <-> REIDPLUS mutual exclusion (keep REIDPLUS if both picked, comment REIDSTK)
@@ -1088,60 +1919,59 @@ async function installBatchPlugins(idsIterable) {
     steps.push({
       label: `同步 LumenCore 至 v${latest.version} (ABI v${latest.abiVer})`,
       run: async (progress) => {
-        if (isRealSd) {
-          const coreBlob = synthesizeLmdBinary({
-            pluginId: 'LUMEN', role: 'core', version: latest.version,
-            coreAbiMin: 1, coreAbiProvided: latest.abiVer, category: 'service',
-            titleZh: `LumenCore v${latest.version}`, titleEn: 'LumenCore', summary: latest.highlights,
-          });
-          await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], coreBlob, progress);
+        const coreRes = await resolveCoreBlob(latest, { requireReal });
+        if (isRealWifi) {
+          await wifiUpdateSystem(state.device.wifiState.baseUrl, state.device.wifiState.token, 'core', coreRes.bytes);
+        } else if (isRealSd) {
+          await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'LUMEN.LMD'], coreRes.bytes, progress);
         } else { await sleep(180); }
         state.device.core = {
           present: true, filename: 'LUMEN.LMD', version: latest.version, abiVer: latest.abiVer,
-          targetFw: latest.targetFw, crc32: latest.crc32, size: latest.size, commit: latest.commit,
+          targetFw: latest.targetFw, crc32: coreRes.crc32, size: coreRes.size, commit: latest.commit,
           detectSource: `LMET v1 内嵌元数据 (ABI v${latest.abiVer})`, coreLog: state.device.core.coreLog,
         };
         if (!state.device.fwCaps.includes('EXT_TIER2')) state.device.fwCaps.push('EXT_TIER2');
-        return `LUMEN.LMD 已更新至 ABI v${latest.abiVer}`;
+        return `LUMEN.LMD 已更新至 ABI v${latest.abiVer} (${coreRes.source})`;
       },
     });
   }
 
+  const skippedStock = [];
   steps.push({
     label: `批量写入 ${orderedPlugins.length} 枚兼容版 .LMD 并校验 CRC32`,
     run: async (progress) => {
       const curAbi = state.device.core.abiVer;
+      let written = 0;
       for (let i = 0; i < orderedPlugins.length; i++) {
         const p = orderedPlugins[i];
         const v = resolvePluginCompatibility(p, curAbi, state.device.fwCaps).bestVersion || p.versions[0];
         const enabled = !disableInList.has(p.id);
+        let blobRes;
+        try {
+          blobRes = await resolvePluginBlob(p, v, { requireReal });
+        } catch (err) {
+          if (err instanceof BinaryUnavailableError && err.reason === 'stock-asset-local-only') {
+            skippedStock.push(p.id);
+            progress(Math.round(((i + 1) / orderedPlugins.length) * 100), `跳过本地原厂资产插件 ${p.filename}（请单独载入本地 .LMD）`);
+            continue;
+          }
+          throw err;
+        }
         if (isRealWifi) {
-          const blob = synthesizeLmdBinary({
-            pluginId: p.id, role: p.role, version: v.ver, coreAbiMin: v.minAbi, category: p.category,
-            verifyTier: p.verifyTier, loadPriority: p.loadPriority, fwReqs: p.fwReqs,
-            requires: p.requires, conflicts: p.conflicts, auxFiles: p.auxFiles,
-            guardedSetting: p.guardedSetting, titleZh: p.nameZh, titleEn: p.nameEn,
-            summary: p.summary, menuPath: p.menuPath, gitCommit: v.commit, bssSize: v.bss,
-          });
-          await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, p.filename, blob, true);
-          upsertInstalled(p.id, v, enabled);
+          await wifiPushPlugin(state.device.wifiState.baseUrl, state.device.wifiState.token, p.filename, blobRes.bytes, true);
+          upsertInstalled(p.id, v, enabled, blobRes.crc32, blobRes.size);
         } else if (isRealSd) {
-          const blob = synthesizeLmdBinary({
-            pluginId: p.id, role: p.role, version: v.ver, coreAbiMin: v.minAbi, category: p.category,
-            verifyTier: p.verifyTier, loadPriority: p.loadPriority, fwReqs: p.fwReqs,
-            requires: p.requires, conflicts: p.conflicts, auxFiles: p.auxFiles,
-            guardedSetting: p.guardedSetting, titleZh: p.nameZh, titleEn: p.nameEn,
-            summary: p.summary, menuPath: p.menuPath, gitCommit: v.commit, bssSize: v.bss,
-          });
-          const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', p.filename], blob);
+          const res = await writeRealSdFileWithVerify(state.realRootHandle, ['LUMIX', 'MODS', p.filename], blobRes.bytes);
           upsertInstalled(p.id, v, enabled, res.crc32, res.size);
         } else {
-          upsertInstalled(p.id, v, enabled);
+          upsertInstalled(p.id, v, enabled, blobRes.crc32, blobRes.size);
         }
-        progress(Math.round(((i + 1) / orderedPlugins.length) * 100), `${isWifi ? 'Wi-Fi 推送' : '写入'} ${p.filename} v${v.ver} · CRC32=0x${v.crc32}`);
-        await sleep(55);
+        written++;
+        progress(Math.round(((i + 1) / orderedPlugins.length) * 100), `${isWifi ? 'Wi-Fi 推送' : '写入'} ${p.filename} v${v.ver} (${blobRes.source}) · CRC32=0x${blobRes.crc32}`);
+        await sleep(45);
       }
-      return `已批量写入 ${orderedPlugins.length} 枚插件并全部通过回读校验${disableInList.size ? '（自动注释互斥项 REIDSTK）' : ''}`;
+      const skipTxt = skippedStock.length ? `；跳过需本地编译：${skippedStock.join(', ')}` : '';
+      return `已批量写入 ${written} 枚插件并全部通过回读校验${disableInList.size ? '（自动注释互斥项 REIDSTK）' : ''}${skipTxt}`;
     },
   });
 
@@ -1167,6 +1997,7 @@ async function installBatchPlugins(idsIterable) {
     steps,
     onComplete: async () => {
       if (isRealSd) state.device = await scanRealSdDirectory(state.realRootHandle);
+      state.listDirty = false;
       state.batchIds.clear();
       showToast(`已成功批量写入 ${orderedPlugins.length} 枚插件并通过校验`);
     },
@@ -1177,7 +2008,7 @@ async function installBatchPlugins(idsIterable) {
 function renderPreviewStage(container, animCls) {
   const enabledIds = getPreviewEnabledIds();
   const installedEnabledIds = state.device.installed.filter(x => x.enabled).map(x => x.id);
-  const notYetOnCard = enabledIds.filter(id => pluginById.has(id) && !installedEnabledIds.includes(id));
+  const notYetOnCard = enabledIds.filter(id => lookupPlugin(id) && !installedEnabledIds.includes(id));
   const liveCount = getLiveRuntimeEntries().length;
 
   container.innerHTML = `
@@ -1212,7 +2043,7 @@ function renderPreviewStage(container, animCls) {
             <input type="file" id="prev-lmd-input" accept=".lmd,.LMD" hidden>
           </label>
           <button class="btn-secondary btn-sm insp-close-mobile" id="prev-open-drawer-mobile" type="button">插件与主题</button>
-          ${notYetOnCard.length ? `<button class="btn-primary btn-sm" id="prev-install-batch" type="button">批量写入 ${enabledIds.filter(id => pluginById.has(id)).length} 枚插件</button>` : ''}
+          ${notYetOnCard.length ? `<button class="btn-primary btn-sm" id="prev-install-batch" type="button">批量写入 ${enabledIds.filter(id => lookupPlugin(id)).length} 枚插件</button>` : ''}
         </div>
       </div>
 
@@ -1268,7 +2099,7 @@ function renderPreviewStage(container, animCls) {
   document.getElementById('prev-open-drawer-mobile')?.addEventListener('click', openMobileInspector);
 
   document.getElementById('prev-install-batch')?.addEventListener('click', () => {
-    installBatchPlugins(enabledIds.filter(id => pluginById.has(id)));
+    installBatchPlugins(enabledIds.filter(id => lookupPlugin(id)));
   });
 
   // Wire all interactive elements inside the 3:2 S5M2 LCD screen (with live AArch64 VM on_action support!)
@@ -1412,10 +2243,12 @@ function renderMarketStage(container, animCls) {
   }).filter(({ p, compat, hasUpdate }) => {
     if (state.category !== 'all' && p.category !== state.category) return false;
     if (state.compatFilter === 'compatible' && !compat.bestVersion) return false;
+    if (state.compatFilter === 'hw_verified' && p.verifyTier !== 'hw_verified') return false;
+    if (state.compatFilter === 'ci_built' && !hasRealPluginBinary(p)) return false;
     if (state.compatFilter === 'updates' && !hasUpdate) return false;
     if (state.search.trim()) {
       const q = state.search.trim().toLowerCase();
-      if (!`${p.id} ${p.filename} ${p.nameZh} ${p.nameEn} ${p.summary}`.toLowerCase().includes(q)) return false;
+      if (!`${p.id} ${p.filename} ${p.nameZh} ${p.nameEn} ${p.summary} ${p.menuPath}`.toLowerCase().includes(q)) return false;
     }
     return true;
   });
@@ -1489,6 +2322,15 @@ function renderMarketStage(container, animCls) {
         `).join('')}
       </div>
 
+      <div class="filter-row">
+        <div class="search-inline">
+          <svg class="ic" aria-hidden="true"><use href="#ic-search"/></svg>
+          <input id="market-search-in" type="search" value="${esc(state.search)}" placeholder="筛选插件、文件名或菜单…" aria-label="筛选插件">
+          ${state.search ? `<button class="search-clear" id="market-search-clear" type="button" aria-label="清除搜索"><svg class="ic" style="width:14px;height:14px;"><use href="#ic-close"/></svg></button>` : ''}
+        </div>
+        <span class="muted" style="font-size:var(--text-meta);">显示 <strong>${items.length}</strong> / ${PLUGIN_CATALOG.length} 枚插件</span>
+      </div>
+
       ${statusBanner}
 
       ${showSpotlight ? `
@@ -1501,9 +2343,9 @@ function renderMarketStage(container, animCls) {
             <span class="spot-title">人像追焦重识别套件 · 一键批选预览 ↗</span>
             <span class="spot-desc">AF_PLUS 八槽 · ReID+ 常驻人脸库 · KF2 追焦 · 闪光提速</span>
           </button>
-          <button class="spot-card" style="--spot-color:#fbbf24;" data-spot-bundle="color" type="button">
-            <span class="spot-title">电影色彩与旁轴套件 · 一键批选预览 ↗</span>
-            <span class="spot-desc">Color Lab 17³ 调色台 · LUT 扩展 · ISP 净化 · 旁轴取景框线</span>
+          <button class="spot-card" style="--spot-color:#34d399;" data-spot-bundle="diag" type="button">
+            <span class="spot-title">卡速基准与诊断套件 · 一键批选预览 ↗</span>
+            <span class="spot-desc">SDBENCH 卡速基准 · RAMDUMP 只读转储 · USBCDC 热推 · 双卡安全格卡</span>
           </button>
         </div>
       ` : ''}
@@ -1556,7 +2398,9 @@ function renderMarketStage(container, animCls) {
               <p class="p-card-desc">${esc(p.summary)}</p>
               <div class="p-card-foot">
                 <span class="status-dot-tag ${pillCls}">${esc(pillTxt)}</span>
-                <span class="muted">${esc(p.requires.length ? `依赖 ${p.requires.join('+')}` : (p.conflicts.length ? `互斥 ${p.conflicts.join('/')}` : `ABI v${ver.minAbi}+`))}</span>
+                <span class="muted">${esc(hasRealPluginBinary(p)
+                  ? (state.localLmdOverrides.has(p.id) ? '本地 .LMD 就绪' : (p.requires.length ? `依赖 ${p.requires.join('+')}` : `ABI v${ver.minAbi}+ · 可直下`))
+                  : '需本地固件编译')}</span>
               </div>
             </div>
           `;
@@ -1575,6 +2419,10 @@ function renderMarketStage(container, animCls) {
             </div>
             <div class="batch-dock-actions">
               <button class="btn-ghost" id="batch-clear-btn" type="button">清空</button>
+              <button class="btn-secondary btn-sm" id="batch-zip-btn" type="button">
+                <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+                <span>导出 LUMIX.zip</span>
+              </button>
               <button class="btn-secondary btn-sm" id="batch-write-btn" type="button">批量写入 SD 卡</button>
               <button class="btn-primary btn-sm" id="batch-preview-btn" type="button">
                 <svg class="ic" aria-hidden="true"><use href="#ic-camera"/></svg>
@@ -1588,6 +2436,20 @@ function renderMarketStage(container, animCls) {
   `;
 
   attachSpecularGlow(container);
+  const searchIn = document.getElementById('market-search-in');
+  searchIn?.addEventListener('input', (e) => {
+    const pos = e.target.selectionStart;
+    state.search = e.target.value;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+    const again = document.getElementById('market-search-in');
+    if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch {} }
+  });
+  document.getElementById('market-search-clear')?.addEventListener('click', () => {
+    state.search = '';
+    state.shouldAnimateStage = false;
+    renderApp();
+  });
   document.getElementById('st-deploy-core')?.addEventListener('click', () => installCore(latestCore));
   document.getElementById('st-upgrade-core')?.addEventListener('click', () => installCore(latestCore));
   document.getElementById('st-open-conn')?.addEventListener('click', openConnModal);
@@ -1625,6 +2487,9 @@ function renderMarketStage(container, animCls) {
     state.batchIds.clear();
     state.shouldAnimateStage = false;
     renderApp();
+  });
+  document.getElementById('batch-zip-btn')?.addEventListener('click', () => {
+    exportSdZipBundle(state.batchIds);
   });
   document.getElementById('batch-preview-btn')?.addEventListener('click', () => {
     jumpToBatchPreview(state.batchIds, 'batch');
@@ -1680,6 +2545,7 @@ function renderSdStage(container, animCls) {
                 `).join('')}
               </select>
               <button class="btn-primary btn-sm" id="sd-apply-core" type="button">写入 Core</button>
+              ${getStudioSync().wifisrv_binary ? `<button class="btn-secondary btn-sm" id="sd-apply-wifisrv" type="button">更新 WIFISRV.ELF</button>` : ''}
             </div>
           </div>
 
@@ -1696,6 +2562,36 @@ function renderSdStage(container, animCls) {
         </div>
       </div>
 
+      <!-- Secondary SD Management Toolbar -->
+      <div class="sd-action-bar">
+        <div class="sd-action-group">
+          <label class="btn-secondary btn-sm" style="cursor:pointer;" title="直接导入本地单个或多个 .LMD（含 LUMEN.LMD、CINEA2/LOGC3 或第三方插件）">
+            <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+            <span>导入本地 .LMD</span>
+            <input type="file" id="sd-import-lmd" accept=".lmd,.LMD" multiple hidden>
+          </label>
+          <button class="btn-secondary btn-sm" id="sd-rescan-btn" type="button" title="重新扫描真实 SD 卡或刷新 Wi-Fi 实机目录">
+            <svg class="ic" aria-hidden="true"><use href="#ic-sync"/></svg>
+            <span>重新扫描 SD 卡</span>
+          </button>
+          <button class="btn-secondary btn-sm" id="sd-backup-kv-btn" type="button" title="一键备份 UD_A.BIN / UD_B.BIN / LIST.TXT / CORE.LOG">
+            <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+            <span>备份配置与日志</span>
+          </button>
+        </div>
+        <button class="btn-secondary btn-sm insp-close-mobile" id="sd-open-insp-mobile" type="button">LIST.TXT 与配套文件</button>
+      </div>
+
+      ${state.listDirty ? `
+        <div class="banner-strip is-warn">
+          <div class="banner-left">
+            <svg class="ic tone-warn" aria-hidden="true"><use href="#ic-alert"/></svg>
+            <span><strong>LIST.TXT 有未保存改动</strong>：开关状态或加载顺序已调整，写回 SD 卡后相机下次开机生效。</span>
+          </div>
+          <button class="btn-primary btn-sm" id="sd-dirty-save" type="button">立即写回 LIST.TXT</button>
+        </div>
+      ` : ''}
+
       ${issues.map(iss => `
         <div class="banner-strip is-${iss.level === 'error' ? 'danger' : 'warn'}">
           <div class="banner-left">
@@ -1705,14 +2601,38 @@ function renderSdStage(container, animCls) {
         </div>
       `).join('')}
 
-      ${dev.installed.length === 0 ? `
+      ${(!dev.core.present && dev.installed.length === 0) ? `
+        <section class="blank-init-card" aria-label="空白 SD 卡一键初始化">
+          <div class="blank-init-head">
+            <div>
+              <h3>空白 SD 卡一键初始化向导</h3>
+              <p>未检测到 <span class="mono">/LUMIX/LUMEN.LMD</span> 与插件。选择下方预设套装，自动写入 Core、WIFISRV 与拓扑排序后的 <span class="mono">LIST.TXT</span>。</p>
+            </div>
+            <button class="btn-secondary btn-sm" id="blank-export-zip" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+              <span>改为导出离线 LUMIX-SD.zip</span>
+            </button>
+          </div>
+          <div class="blank-init-grid">
+            ${Object.entries(BLANK_SD_PRESETS).map(([key, pr]) => `
+              <button class="blank-preset-btn" data-blank-preset="${key}" type="button">
+                <span class="blank-preset-title">
+                  <span>${esc(pr.title)}</span>
+                  <span class="mono muted">${pr.ids.length ? `${pr.ids.length} 枚插件` : '仅底座'}</span>
+                </span>
+                <span class="blank-preset-desc">${esc(pr.desc)}</span>
+              </button>
+            `).join('')}
+          </div>
+        </section>
+      ` : dev.installed.length === 0 ? `
         <div class="panel-card"><div class="panel-card-body muted" style="text-align:center;padding:34px;">
-          当前 SD 卡暂无已安装插件，可前往「探索插件」挑选写入。
+          当前 SD 卡已部署 LumenCore，暂无已安装插件。可前往「探索插件」挑选写入，或点击上方「导入本地 .LMD」。
         </div></div>
       ` : `
         <div class="queue-list">
           ${dev.installed.map((item, idx) => {
-            const p = pluginById.get(item.id);
+            const p = lookupPlugin(item.id);
             const compat = p ? resolvePluginCompatibility(p, dev.core.abiVer, dev.fwCaps) : null;
             const canUp = compat?.bestVersion && compat.bestVersion.ver !== item.ver;
             const iconId = p ? getPluginIcon(p) : 'dom-service';
@@ -1744,7 +2664,9 @@ function renderSdStage(container, animCls) {
                     <input type="checkbox" data-q-toggle="${esc(item.id)}" ${item.enabled ? 'checked' : ''}>
                     <span class="switch-track"></span>
                   </label>
-                  <button class="btn-ghost" data-q-del="${esc(item.id)}" type="button">移除</button>
+                  <button class="btn-ghost" data-q-del="${esc(item.id)}" type="button" title="${dev.channel === 'real-sd' ? '从真实 SD 卡删除此 .LMD 并同步 LIST.TXT' : '移除插件'}">
+                    ${dev.channel === 'real-sd' || dev.channel === 'real-wifi' ? '删除' : '移除'}
+                  </button>
                 </div>
               </div>
             `;
@@ -1758,24 +2680,52 @@ function renderSdStage(container, animCls) {
     const rel = CORE_RELEASES.find(c => c.id === document.getElementById('sd-core-ver-sel').value);
     if (rel) installCore(rel);
   });
+  document.getElementById('sd-apply-wifisrv')?.addEventListener('click', installWifisrv);
+  document.getElementById('sd-import-lmd')?.addEventListener('change', (e) => {
+    importLocalLmdsToSd(e.target.files);
+    e.target.value = '';
+  });
+  document.getElementById('sd-rescan-btn')?.addEventListener('click', rescanCurrentSd);
+  document.getElementById('sd-backup-kv-btn')?.addEventListener('click', backupSdConfigAndLogs);
+  document.getElementById('sd-open-insp-mobile')?.addEventListener('click', openMobileInspector);
+  document.getElementById('sd-dirty-save')?.addEventListener('click', saveCurrentListTxt);
+  document.getElementById('blank-export-zip')?.addEventListener('click', () => {
+    exportSdZipBundle(BLANK_SD_PRESETS.all_round.ids);
+  });
+  container.querySelectorAll('[data-blank-preset]').forEach(btn => btn.addEventListener('click', () => {
+    initializeBlankSdCard(btn.dataset.blankPreset);
+  }));
 
   container.querySelectorAll('[data-mv-up]').forEach(b => b.addEventListener('click', (e) => {
     e.stopPropagation();
     const i = Number(b.dataset.mvUp);
-    if (i > 0) { const a = dev.installed; [a[i - 1], a[i]] = [a[i], a[i - 1]]; renderApp(); }
+    if (i > 0) {
+      const a = dev.installed;
+      [a[i - 1], a[i]] = [a[i], a[i - 1]];
+      state.listDirty = true;
+      state.shouldAnimateStage = false;
+      renderApp();
+    }
   }));
   container.querySelectorAll('[data-mv-dn]').forEach(b => b.addEventListener('click', (e) => {
     e.stopPropagation();
     const i = Number(b.dataset.mvDn);
-    if (i < dev.installed.length - 1) { const a = dev.installed; [a[i], a[i + 1]] = [a[i + 1], a[i]]; renderApp(); }
+    if (i < dev.installed.length - 1) {
+      const a = dev.installed;
+      [a[i], a[i + 1]] = [a[i + 1], a[i]];
+      state.listDirty = true;
+      state.shouldAnimateStage = false;
+      renderApp();
+    }
   }));
   container.querySelectorAll('[data-q-toggle]').forEach(cb => cb.addEventListener('change', (e) => {
     e.stopPropagation();
     const item = getInstalled(cb.dataset.qToggle);
     if (!item) return;
     item.enabled = cb.checked;
+    state.listDirty = true;
     if (cb.checked) {
-      const p = pluginById.get(item.id);
+      const p = lookupPlugin(item.id);
       for (const cid of (p?.conflicts || [])) {
         const other = getInstalled(cid);
         if (other && other.enabled) { other.enabled = false; showToast(`已自动注释互斥项 ${cid}.LMD`); }
@@ -1786,31 +2736,13 @@ function renderSdStage(container, animCls) {
   }));
   container.querySelectorAll('[data-q-up]').forEach(b => b.addEventListener('click', (e) => {
     e.stopPropagation();
-    const p = pluginById.get(b.dataset.qUp);
+    const p = lookupPlugin(b.dataset.qUp);
     const c = resolvePluginCompatibility(p, dev.core.abiVer, dev.fwCaps);
     if (c.bestVersion) installPlugin(p.id, c.bestVersion);
   }));
-  container.querySelectorAll('[data-q-del]').forEach(b => b.addEventListener('click', async (e) => {
+  container.querySelectorAll('[data-q-del]').forEach(b => b.addEventListener('click', (e) => {
     e.stopPropagation();
-    const id = b.dataset.qDel;
-    const isRealWifi = state.device.channel === 'real-wifi' && state.device.wifiState?.supportsSdDelete;
-    if (isRealWifi) {
-      try {
-        await wifiSdDelete(state.device.wifiState.baseUrl, state.device.wifiState.token, `MODS/${id}.LMD`);
-        state.device.installed = state.device.installed.filter(x => x.id !== id);
-        const txt = serializeListTxt(state.device.installed);
-        await wifiSdPut(state.device.wifiState.baseUrl, state.device.wifiState.token, 'MODS/LIST.TXT', new TextEncoder().encode(txt));
-        showToast(`已通过 Wi-Fi DFS_Delete 删除 ${id}.LMD 并同步 LIST.TXT`);
-      } catch (err) {
-        showToast(`Wi-Fi 删除失败：${err.message || err}`);
-        return;
-      }
-    } else {
-      state.device.installed = state.device.installed.filter(x => x.id !== id);
-      showToast(`已${isWifiMode() ? '通过 Wi-Fi 队列' : '从队列'}移除 ${id}.LMD`);
-    }
-    state.shouldAnimateStage = false;
-    renderApp();
+    deletePluginFromSd(b.dataset.qDel);
   }));
   container.querySelectorAll('[data-q-pick]').forEach(row => row.addEventListener('click', (e) => {
     if (e.target.closest('button, label, input')) return;
@@ -1821,11 +2753,22 @@ function renderSdStage(container, animCls) {
   }));
 }
 
-// ---- Stage View 3: Firmware Studio ----
+// ---- Stage View 3: Firmware Studio & WebUSB Signature Unlock ----
 function renderFirmwareStage(container, animCls) {
   const cur = state.device.sdFirmware;
   const wifiOn = isWifiMode();
   const wifiCanStream = Boolean(state.device.wifiState?.supportsFirmwareRootBin);
+  const caps = getBrowserCapabilities();
+  const isRealTarget = state.device.channel === 'real-sd' || state.device.channel === 'real-wifi';
+  const uRes = state.usbUnlockResult;
+  const usbBadgeCls = state.usbUnlockBusy ? 'is-info'
+    : uRes?.ok ? (uRes.unlocked ? 'is-ok' : 'is-warn')
+    : uRes?.error ? 'is-danger'
+    : (caps.webUsb ? 'is-ok' : 'is-muted');
+  const usbBadgeTxt = state.usbUnlockBusy ? '通信中…'
+    : uRes?.ok ? (uRes.unlocked ? '已跳签 0x0001' : '未跳签 0x0000')
+    : uRes?.error ? '操作中止'
+    : (caps.webUsb ? 'macOS / Win Chrome 就绪' : '需 Chrome / Edge');
 
   container.innerHTML = `
     <div class="${animCls}">
@@ -1847,33 +2790,180 @@ function renderFirmwareStage(container, animCls) {
         </div>
       `) : ''}
 
+      <!-- Step 1: Real WebUSB 04DA:2370 Dual-Baseline Signature Unlock (1:1 s5m2_sig_unlock.py) -->
+      <section class="usb-unlock-card" aria-label="USB 服务模式双基线跳签">
+        <div class="usb-unlock-head">
+          <div class="usb-unlock-head-left">
+            <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-key"/></svg>
+            <div>
+              <strong style="font-size:var(--text-sub);">USB 服务模式双基线跳签（WebUSB 04DA:2370）</strong>
+              <div class="muted" style="font-size:var(--text-meta);">Vendor Class 免驱直连（macOS / Windows / Linux Chrome & Edge），1:1 复刻 <span class="mono">s5m2_sig_unlock.py</span> 严格无重试双基线护栏</div>
+            </div>
+          </div>
+          <span class="status-dot-tag ${usbBadgeCls}">${esc(usbBadgeTxt)}</span>
+        </div>
+        <div class="usb-unlock-body">
+          <ol class="usb-steps-ol">
+            <li>先在下方或读卡器将本地打好的基座固件（如 <span class="mono">S5M2_V38.BIN</span>，须含 <span class="mono">eep_fix=1</span>）写入 SD 卡根目录并完成 CRC32 回读校验。</li>
+            <li>相机拔线关机 → 按住 <strong>[Playback] + [AF-ON]</strong> 开机约 2 秒松手 → 用数据线直连电脑（枚举为 <span class="mono">04DA:2370</span>）。</li>
+            <li>建议先点「只读检测双基线」核对 <span class="mono">0x40F88801A</span> 与 V3.7 代码位 <span class="mono">0x41D1EE8B4 (b.eq)</span>，再执行跳签写入 <span class="mono">0x0001</span>。</li>
+            <li>跳签通过后<strong>不要关机</strong>，直接拔掉 USB 线，进入机身「设置 → 固件版本 → 固件更新」完成首次基座刷入。</li>
+          </ol>
+          <div class="usb-unlock-actions">
+            <button class="btn-secondary btn-sm" id="usb-sig-check" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>
+              <svg class="ic" aria-hidden="true"><use href="#ic-shield"/></svg>
+              <span>只读检测双基线</span>
+            </button>
+            <button class="btn-primary btn-sm" id="usb-sig-unlock" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>
+              <svg class="ic" aria-hidden="true"><use href="#ic-key"/></svg>
+              <span>执行跳签 (写 0x0001)</span>
+            </button>
+            <button class="btn-ghost" id="usb-sig-restore" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>易失恢复 (0x0000)</button>
+            <button class="btn-ghost" id="usb-sig-selftest" type="button" ${state.usbUnlockBusy ? 'disabled' : ''}>离线协议自检</button>
+          </div>
+          ${state.usbUnlockLogs.length ? `<pre class="usb-unlock-log" id="usb-unlock-log">${esc(state.usbUnlockLogs.join('\n'))}</pre>` : ''}
+
+          <!-- OS-Aware Driver Kit Setup Section (Windows WinUSB + CDC, macOS driverless, Linux udev) -->
+          <div class="driver-section">
+            <div class="driver-head">
+              <span class="driver-title">
+                USB 驱动配置（当前系统：${caps.platform === 'windows' ? 'Windows' : caps.platform === 'macos' ? 'macOS' : caps.platform === 'linux' ? 'Linux' : '桌面端'}）
+              </span>
+              <div class="segmented" role="tablist" aria-label="操作系统驱动说明">
+                <button class="seg-btn ${state.driverTab === 'windows' ? 'is-active' : ''}" data-drv-tab="windows" type="button">Windows 驱动</button>
+                <button class="seg-btn ${state.driverTab === 'macos' ? 'is-active' : ''}" data-drv-tab="macos" type="button">macOS</button>
+                <button class="seg-btn ${state.driverTab === 'linux' ? 'is-active' : ''}" data-drv-tab="linux" type="button">Linux</button>
+              </div>
+            </div>
+
+            ${state.driverTab === 'windows' ? `
+              <div class="driver-panel">
+                <p>Windows 10/11 需为服务模式设备 <span class="mono">04DA:2370</span> 一次性绑定系统内置 <strong>WinUSB</strong> 驱动并写入 WebUSB 必需的 <span class="mono">DeviceInterfaceGUIDs</span>（完全兼容 <strong>Secure Boot</strong>，同时附带 <span class="mono">04DA:FFFE</span> 串口驱动配置与一键卸载脚本）。</p>
+                <div class="driver-actions">
+                  <button class="btn-primary btn-sm" id="btn-dl-win-driver" type="button" ${state.driverDownloading ? 'disabled' : ''}>
+                    <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                    <span>${state.driverDownloading ? '正在打包驱动…' : '下载 Windows 驱动包 (.zip)'}</span>
+                  </button>
+                  <a class="btn-secondary btn-sm" href="${ZADIG_OFFICIAL_URL}" target="_blank" rel="noopener noreferrer">
+                    下载官方 Zadig 2.9 (.exe)
+                  </a>
+                  <a class="sync-link" href="${ZADIG_HOMEPAGE_URL}" target="_blank" rel="noopener noreferrer">Zadig 官网 ↗</a>
+                </div>
+                <ol class="usb-steps-ol">
+                  <li>相机按住 <strong>[Playback] + [AF-ON]</strong> 开机 2 秒松手后连接 USB，解压驱动包并双击 <span class="mono">windows\\双击一键配置WinUSB驱动.bat</span>。</li>
+                  <li>向导支持一键调用官方 Zadig 2.9 或零下载绑定 Windows 自带 <span class="mono">WinUsb Device</span>，并自动补全注册表 <span class="mono">DeviceInterfaceGUIDs</span>。</li>
+                  <li>配置完毕后回到本页点击上方「只读检测双基线」即可；日后如需还原，运行 <span class="mono">卸载恢复默认驱动.bat</span> 即可无痕清理。</li>
+                </ol>
+              </div>
+            ` : state.driverTab === 'macos' ? `
+              <div class="driver-panel">
+                <p><strong>macOS Chrome / Edge 原生免驱动</strong>：服务模式 <span class="mono">04DA:2370</span>（Vendor Class <span class="mono">0xFF</span>）与 USB 串口 <span class="mono">04DA:FFFE</span> 均无内核抢占，相机进入服务模式插线后直接点击上方「只读检测双基线」即可。</p>
+                <p>如浏览器提示访问被拒绝或接口被占用，请先关闭正在占用该设备的终端脚本（如 <span class="mono">s5m2_sig_unlock.py</span> / libusb），重新插拔 USB 数据线后再试。</p>
+              </div>
+            ` : `
+              <div class="driver-panel">
+                <p>Linux 桌面端 Chrome / Edge 需添加 udev 权限规则，放行普通用户访问 <span class="mono">04DA:2370</span> 与 <span class="mono">04DA:FFFE</span>：</p>
+                <div class="driver-actions">
+                  <button class="btn-secondary btn-sm" id="btn-dl-linux-udev" type="button">
+                    <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                    <span>下载 99-lumen-s5m2.rules</span>
+                  </button>
+                  <button class="btn-ghost" id="btn-copy-linux-udev" type="button">复制安装命令</button>
+                </div>
+                <div class="driver-cmd-row">
+                  <code>sudo install -m 644 99-lumen-s5m2.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger</code>
+                </div>
+              </div>
+            `}
+          </div>
+        </div>
+      </section>
+
       <!-- 4-Stage Flash Safety Pipeline -->
       <div class="pipeline-bar">
-        <div class="pipe-step is-done"><span class="pipe-step-num">STEP 1</span><span class="pipe-step-name">选择 UPD 固件包</span></div>
-        <div class="pipe-step is-done"><span class="pipe-step-num">STEP 2</span><span class="pipe-step-name">loader1 与版本门禁</span></div>
-        <div class="pipe-step"><span class="pipe-step-num">STEP 3</span><span class="pipe-step-name">写入 SD 根目录</span></div>
-        <div class="pipe-step"><span class="pipe-step-num">STEP 4</span><span class="pipe-step-name">逐字节 CRC32 回读</span></div>
+        <div class="pipe-step ${uRes?.unlocked ? 'is-done' : ''}"><span class="pipe-step-num">STEP 1</span><span class="pipe-step-name">USB 双基线跳签</span></div>
+        <div class="pipe-step ${state.localFwParsed?.valid ? 'is-done' : ''}"><span class="pipe-step-num">STEP 2</span><span class="pipe-step-name">导入本地 .BIN</span></div>
+        <div class="pipe-step ${state.localFwParsed?.bootChainOk && state.localFwParsed?.versionOk ? 'is-done' : ''}"><span class="pipe-step-num">STEP 3</span><span class="pipe-step-name">loader1 与版本门禁</span></div>
+        <div class="pipe-step ${cur?.present ? 'is-done' : ''}"><span class="pipe-step-num">STEP 4</span><span class="pipe-step-name">写入并逐字节回读</span></div>
       </div>
 
       <!-- Current Card Root Firmware -->
       <div class="panel-card">
         <div class="panel-card-head">
           <h3>当前卡上根目录固件</h3>
-          ${cur?.present ? `<button class="btn-ghost" id="fw-clear-root" type="button">移除根目录文件</button>` : '<span class="status-dot-tag is-muted">未放置固件</span>'}
+          ${cur?.present ? `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${state.device.channel === 'real-sd' ? `<button class="btn-secondary btn-sm" id="fw-verify-sd-full" type="button">完整校验 CRC32</button>` : ''}
+              <button class="btn-ghost" id="fw-clear-root" type="button">${state.device.channel === 'real-sd' || state.device.channel === 'real-wifi' ? '从卡上删除' : '移除根目录文件'}</button>
+            </div>
+          ` : '<span class="status-dot-tag is-muted">未放置固件</span>'}
         </div>
         <div class="panel-card-body">
           ${cur?.present ? `
             <div class="sd-core-grid">
               <div class="kv-pair"><span class="kv-k">文件</span><span class="kv-v mono">/${esc(cur.filename)}</span></div>
               <div class="kv-pair"><span class="kv-k">机型 / 版本</span><span class="kv-v mono">${esc(cur.modelId)} · ${esc(cur.fwVersion)}</span></div>
-              <div class="kv-pair"><span class="kv-k">引导链 loader1</span><span class="kv-v">${esc(cur.loader1Stub)}</span></div>
-              <div class="kv-pair"><span class="kv-k">体积与 CRC32</span><span class="kv-v mono">${formatBytes(cur.size)} · 0x${esc(cur.crc32)}</span></div>
+              <div class="kv-pair"><span class="kv-k">引导链 loader1</span><span class="kv-v ${cur.loader1Ok === false ? 'tone-danger' : ''}">${esc(cur.loader1Stub || '待校验')}</span></div>
+              <div class="kv-pair">
+                <span class="kv-k">体积与 CRC32</span>
+                <span class="kv-v mono">${formatBytes(cur.size)} · 0x${esc(cur.crc32)} ${cur.crcOk === true ? '<span class="tone-ok">✓</span>' : cur.crcOk === false ? '<span class="tone-danger">✗</span>' : '<span class="muted">(点上方完整校验)</span>'}</span>
+              </div>
             </div>
           ` : `<p class="muted" style="margin:0;font-size:var(--text-body);">当前 SD 卡根目录干净，未放置 .BIN 或 MC8223.upd 升级容器。</p>`}
         </div>
       </div>
 
-      ${state.fwSourceMode === 'catalog' ? `
+      ${state.fwSourceMode === 'local' ? `
+        <div class="dropzone" id="fw-drop">
+          <svg class="ic muted" style="width:28px;height:28px;" aria-hidden="true"><use href="#ic-upload"/></svg>
+          <h3>拖入本地基座固件 .BIN 或官方盲刷卡 MC8223.upd</h3>
+          <p>公开网页按合规红线不托管松下 .BIN 整包。拖入本地由 <span class="mono">mods/build.py</span> 生成的固件后，浏览器在本地完整校验 <span class="mono">UPD\\0</span> 头、58 项分区表、<span class="mono">01_loader1</span> SHA-256、引导分区为空与全量 CRC32，并在 Chrome / Edge 下 4 MiB 分块直写 SD 卡根目录并逐字节回读。</p>
+          <div class="drop-actions">
+            <label class="btn-primary btn-sm" style="cursor:pointer;">
+              选取本地 .BIN / .upd 文件
+              <input type="file" id="fw-input" accept=".bin,.upd,.BIN,.UPD,.dat,.DAT" hidden>
+            </label>
+          </div>
+        </div>
+        <details class="fw-build-hint">
+          <summary>
+            <span>还没有本地 V3.80 基座 .BIN？查看本机安全构建命令（含 boot_guard 与救砖门禁）</span>
+            <span class="mono">mods/build.py</span>
+          </summary>
+          <div class="fw-build-hint-body">
+            <div>在本地 Lumen 仓库放置官方 V3.7 固件后，运行以下命令生成包含全功能底座与 <span class="mono">eep_fix=1</span> 的可刷入固件，再拖入上方写卡：</div>
+            <div class="driver-cmd-row">
+              <code>python3 mods/build.py --features all --real-hardware --recovery-guard --out S5M2_V38.BIN</code>
+              <button class="btn-secondary btn-sm" id="btn-copy-fw-cmd" type="button">复制</button>
+            </div>
+          </div>
+        </details>
+        ${state.localFwParsed ? `
+          <div class="panel-card">
+            <div class="panel-card-head">
+              <h3>本地固件门禁解析结果</h3>
+              <span class="status-dot-tag ${state.localFwParsed.valid && state.localFwParsed.versionOk && state.localFwParsed.bootChainOk ? 'is-ok' : 'is-danger'}">
+                ${state.localFwParsed.valid && state.localFwParsed.versionOk && state.localFwParsed.bootChainOk ? '全部门禁通过' : '拦截'}
+              </span>
+            </div>
+            <div class="panel-card-body">
+              ${state.localFwParsed.error ? `<p class="tone-danger" style="margin:0;">${esc(state.localFwParsed.error)}</p>` : `
+                <div class="sd-core-grid">
+                  <div class="kv-pair"><span class="kv-k">文件</span><span class="kv-v mono">${esc(state.localFwParsed.filename)}</span></div>
+                  <div class="kv-pair"><span class="kv-k">机型 / 版本</span><span class="kv-v mono">${esc(state.localFwParsed.modelId)} · ${esc(state.localFwParsed.fwVersion)}</span></div>
+                  <div class="kv-pair"><span class="kv-k">01_loader1 核验</span><span class="kv-v ${state.localFwParsed.loader1Ok ? 'tone-ok' : 'tone-danger'}">${esc(state.localFwParsed.loader1Stub)}</span></div>
+                  <div class="kv-pair"><span class="kv-k">分区表 / CRC32</span><span class="kv-v mono">${state.localFwParsed.partCount} 项 · 0x${esc(state.localFwParsed.calcCrc32)}</span></div>
+                </div>
+              `}
+            </div>
+          </div>
+        ` : ''}
+      ` : `
+        ${isRealTarget ? `
+          <div class="fw-meta-note" style="margin-bottom:12px;">
+            以下条目仅作 <strong>V3.80 基座固件规格与门禁对照</strong>（公开站点不分发松下 .BIN 整包）。写入真实 SD 卡或经 Wi-Fi 流式推送时，请切换至「本地导入」选取本机文件。
+          </div>
+        ` : ''}
         <div class="fw-list">
           ${FIRMWARE_CATALOG.map(f => {
             const isSel = f.id === state.selectedFwId;
@@ -1889,46 +2979,47 @@ function renderFirmwareStage(container, animCls) {
             `;
           }).join('')}
         </div>
-      ` : `
-        <div class="dropzone" id="fw-drop">
-          <svg class="ic muted" style="width:28px;height:28px;" aria-hidden="true"><use href="#ic-upload"/></svg>
-          <h3>拖入本地 .BIN 或 MC8223.upd 容器</h3>
-          <p>浏览器纯本地解析 UPD\\0 头、58 项分区目录、loader1 哈希与全量 CRC32，严格拒绝含密钥的 SD.DAT。</p>
-          <div class="drop-actions">
-            <label class="btn-primary btn-sm" style="cursor:pointer;">
-              选取本地固件文件
-              <input type="file" id="fw-input" accept=".bin,.upd,.BIN,.UPD,.dat,.DAT" hidden>
-            </label>
-          </div>
-        </div>
-        ${state.localFwParsed ? `
-          <div class="panel-card">
-            <div class="panel-card-head">
-              <h3>本地固件解析结果</h3>
-              <span class="status-dot-tag ${state.localFwParsed.valid && state.localFwParsed.versionOk ? 'is-ok' : 'is-danger'}">
-                ${state.localFwParsed.valid && state.localFwParsed.versionOk ? '门禁通过' : '拦截'}
-              </span>
-            </div>
-            <div class="panel-card-body">
-              ${state.localFwParsed.error ? `<p class="tone-danger" style="margin:0;">${esc(state.localFwParsed.error)}</p>` : `
-                <div class="sd-core-grid">
-                  <div class="kv-pair"><span class="kv-k">文件</span><span class="kv-v mono">${esc(state.localFwParsed.filename)}</span></div>
-                  <div class="kv-pair"><span class="kv-k">版本</span><span class="kv-v mono">${esc(state.localFwParsed.modelId)} · ${esc(state.localFwParsed.fwVersion)}</span></div>
-                  <div class="kv-pair"><span class="kv-k">分区数</span><span class="kv-v">${state.localFwParsed.partCount} 项</span></div>
-                  <div class="kv-pair"><span class="kv-k">CRC32</span><span class="kv-v mono">0x${esc(state.localFwParsed.calcCrc32)}</span></div>
-                </div>
-              `}
-            </div>
-          </div>
-        ` : ''}
       `}
     </div>
   `;
 
   document.getElementById('fw-switch-sd-btn')?.addEventListener('click', openConnModal);
+  document.getElementById('usb-sig-check')?.addEventListener('click', () => runFirmwareUsbUnlock('check'));
+  document.getElementById('usb-sig-unlock')?.addEventListener('click', () => runFirmwareUsbUnlock('unlock'));
+  document.getElementById('usb-sig-restore')?.addEventListener('click', () => runFirmwareUsbUnlock('restore'));
+  document.getElementById('usb-sig-selftest')?.addEventListener('click', runFirmwareUsbSelftest);
+
+  container.querySelectorAll('[data-drv-tab]').forEach(btn => btn.addEventListener('click', () => {
+    state.driverTab = btn.dataset.drvTab;
+    state.shouldAnimateStage = false;
+    renderStageContent();
+  }));
+  document.getElementById('btn-dl-win-driver')?.addEventListener('click', downloadWindowsDriverKit);
+  document.getElementById('btn-dl-linux-udev')?.addEventListener('click', downloadLinuxUdevRule);
+  document.getElementById('btn-copy-linux-udev')?.addEventListener('click', async () => {
+    const cmd = 'sudo install -m 644 99-lumen-s5m2.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger';
+    try { await navigator.clipboard.writeText(cmd); showToast('已复制 Linux udev 安装命令'); } catch { showToast(cmd); }
+  });
+  document.getElementById('btn-copy-fw-cmd')?.addEventListener('click', async () => {
+    const cmd = 'python3 mods/build.py --features all --real-hardware --recovery-guard --out S5M2_V38.BIN';
+    try { await navigator.clipboard.writeText(cmd); showToast('已复制基座固件构建命令'); } catch { showToast(cmd); }
+  });
+  document.getElementById('fw-verify-sd-full')?.addEventListener('click', verifyCurrentSdFirmwareFull);
 
   document.getElementById('fw-clear-root')?.addEventListener('click', async () => {
     const fname = state.device.sdFirmware?.filename;
+    if (state.device.channel === 'real-sd' && state.realRootHandle && fname) {
+      try {
+        await deleteRealSdFile(state.realRootHandle, [fname]);
+        state.device = await scanRealSdDirectory(state.realRootHandle);
+        showToast(`已从真实 SD 卡删除根目录 /${fname}`);
+      } catch (err) {
+        showToast(`删除卡上固件失败：${err.message || err}`);
+        return;
+      }
+      renderApp();
+      return;
+    }
     if (state.device.channel === 'real-wifi' && state.device.wifiState?.supportsSdDelete && fname) {
       try {
         await wifiSdDelete(state.device.wifiState.baseUrl, state.device.wifiState.token, `/${fname}`);
@@ -1981,7 +3072,7 @@ function loadSampleBinary(id) {
     });
     fname = 'LUMEN.LMD';
   } else {
-    const p = pluginById.get(id) || pluginById.get('REC_MGR');
+    const p = lookupPlugin(id) || lookupPlugin('REC_MGR') || PLUGIN_CATALOG[0];
     const v = p.versions[0];
     bytes = synthesizeLmdBinary({
       pluginId: p.id, role: p.role, version: v.ver, coreAbiMin: v.minAbi, category: p.category,
@@ -2056,7 +3147,8 @@ function renderInspectorStage(container, animCls) {
           </label>
           <button class="btn-secondary btn-sm" data-gen="LUMEN" type="button">样本：LUMEN.LMD (Core v15)</button>
           <button class="btn-secondary btn-sm" data-gen="REC_MGR" type="button">样本：REC_MGR.LMD</button>
-          <button class="btn-secondary btn-sm" data-gen="REIDSTK" type="button">样本：REIDSTK.LMD</button>
+          <button class="btn-secondary btn-sm" data-gen="SDBENCH" type="button">样本：SDBENCH.LMD</button>
+          <button class="btn-secondary btn-sm" data-gen="RAMDUMP" type="button">样本：RAMDUMP.LMD</button>
         </div>
       </div>
 
@@ -2304,7 +3396,7 @@ function renderPreviewInspector(pane) {
     if (cb.checked) {
       next.add(id);
       // Mirror real Lumen mutual exclusion in live preview
-      const p = pluginById.get(id);
+      const p = lookupPlugin(id);
       for (const cid of (p?.conflicts || [])) {
         if (next.has(cid)) {
           next.delete(cid);
@@ -2332,12 +3424,12 @@ function renderPreviewInspector(pane) {
   }));
 
   pane.querySelector('#prev-commit-sd')?.addEventListener('click', () => {
-    installBatchPlugins(enabledList.filter(id => pluginById.has(id)));
+    installBatchPlugins(enabledList.filter(id => lookupPlugin(id)));
   });
 }
 
 function renderMarketInspector(pane) {
-  const p = pluginById.get(state.selectedPluginId) || PLUGIN_CATALOG[0];
+  const p = lookupPlugin(state.selectedPluginId) || PLUGIN_CATALOG[0];
   const dev = state.device;
   const abi = dev.core.present ? dev.core.abiVer : 0;
   const compat = resolvePluginCompatibility(p, abi, dev.fwCaps);
@@ -2345,6 +3437,9 @@ function renderMarketInspector(pane) {
   const pickedVer = p.versions[state.pickedVersionIdx] || compat.bestVersion || p.versions[0];
   const pickedCompat = abi >= pickedVer.minAbi && (pickedVer.maxAbi === 0 || abi <= pickedVer.maxAbi);
   const iconId = getPluginIcon(p);
+  const localOv = state.localLmdOverrides.get(p.id);
+  const canDownloadReal = hasRealPluginBinary(p);
+  const realBlockedNeedsLocal = isRealHardwareChannel() && !canDownloadReal;
 
   pane.innerHTML = `
     <div class="insp-head">
@@ -2359,11 +3454,25 @@ function renderMarketInspector(pane) {
         </div>
         <div style="min-width:0;flex:1;">
           <h3 class="insp-title">${esc(p.nameZh)}</h3>
-          <p class="insp-sub mono">${esc(p.filename)} · ${esc(VERIFY_TIERS[p.verifyTier].label)}</p>
+          <p class="insp-sub mono">${esc(p.filename)} · ${esc(VERIFY_TIERS[p.verifyTier].label)}${p.isCommunity ? ' · 社区插件' : ''}</p>
         </div>
       </div>
 
       <p style="margin:0;font-size:var(--text-body);color:var(--muted);line-height:1.58;">${esc(p.summary)}</p>
+
+      <div class="gate-row" style="padding:8px 0 0;border-bottom:0;">
+        <div>
+          <div style="font-size:var(--text-meta);font-weight:600;">二进制来源</div>
+          <div class="mono muted" style="font-size:11px;">
+            ${localOv
+              ? `已载入本地 ${esc(localOv.filename)} (${formatBytes(localOv.bytes.length)})`
+              : (p.distPath ? `CI Release 自动构建 · SHA-256 ${(p.sha256 || '').slice(0, 10)}…` : '含原厂色彩资产，仅支持本地编译导入')}
+          </div>
+        </div>
+        <span class="status-dot-tag ${localOv ? 'is-ok' : (canDownloadReal ? 'is-info' : 'is-warn')}">
+          ${localOv ? '本地就绪' : (canDownloadReal ? 'CI 直下' : '本地构建')}
+        </span>
+      </div>
 
       <!-- Live 3:2 S5M2 Camera Screen Preview for the Selected Plugin -->
       <div class="insp-block" style="padding-top:12px;">
@@ -2405,17 +3514,35 @@ function renderMarketInspector(pane) {
     </div>
 
     <div class="insp-footer">
-      <button class="btn-primary btn-full" id="insp-install-btn" type="button">
-        ${pickedCompat
-          ? (inst && inst.ver === pickedVer.ver
-            ? `${isWifiMode() ? '经 Wi-Fi 重推并写卡' : '重写入'} ${p.filename} v${pickedVer.ver}`
-            : `${isWifiMode() ? '经 Wi-Fi 推送并写卡' : (isUsbMode() ? '经 USB 写入' : '写入 SD 卡')} ${p.filename} v${pickedVer.ver}`)
-          : `连同 Core ABI v${getLatestCore().abiVer} 一并升级并安装`}
-      </button>
+      ${realBlockedNeedsLocal ? `
+        <label class="btn-primary btn-full" style="cursor:pointer;">
+          <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+          <span>选择本地编译的 ${esc(p.filename)} 写入真机</span>
+          <input type="file" id="insp-local-lmd" accept=".lmd,.LMD" hidden>
+        </label>
+      ` : `
+        <button class="btn-primary btn-full" id="insp-install-btn" type="button">
+          ${pickedCompat
+            ? (inst && inst.ver === pickedVer.ver
+              ? `${isWifiMode() ? '经 Wi-Fi 重推并写卡' : '重写入'} ${p.filename} v${pickedVer.ver}`
+              : `${isWifiMode() ? '经 Wi-Fi 推送并写卡' : (isUsbMode() ? '经 USB 写入' : '写入 SD 卡')} ${p.filename} v${pickedVer.ver}`)
+            : `连同 Core ABI v${getLatestCore().abiVer} 一并升级并安装`}
+        </button>
+      `}
       <div style="display:flex;gap:8px;">
-        ${(isWifiMode() || (isUsbMode() && p.hotpushSafe)) && pickedCompat ? `
+        ${(isWifiMode() || (isUsbMode() && p.hotpushSafe)) && pickedCompat && !realBlockedNeedsLocal ? `
           <button class="btn-secondary btn-sm btn-full" id="insp-hotpush-btn" type="button">${isWifiMode() ? 'Wi-Fi 仅热推 RAM' : 'USB 热推 RAM'}</button>
-        ` : ''}
+        ` : (canDownloadReal ? `
+          <button class="btn-secondary btn-sm btn-full" id="insp-dl-real-lmd" type="button">
+            <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+            <span>下载 .LMD</span>
+          </button>
+        ` : `
+          <label class="btn-secondary btn-sm btn-full" style="cursor:pointer;">
+            <span>载入本地 .LMD</span>
+            <input type="file" id="insp-local-lmd-alt" accept=".lmd,.LMD" hidden>
+          </label>
+        `)}
         <button class="btn-secondary btn-sm btn-full" id="insp-goto-bin" type="button">检测二进制结构</button>
       </div>
     </div>
@@ -2436,8 +3563,17 @@ function renderMarketInspector(pane) {
   pane.querySelector('#insp-hotpush-btn')?.addEventListener('click', () => {
     installPlugin(p.id, pickedVer, { hotpushOnly: true });
   });
-  pane.querySelector('#insp-goto-bin')?.addEventListener('click', () => {
-    loadSampleBinary(p.id);
+  pane.querySelector('#insp-dl-real-lmd')?.addEventListener('click', () => downloadPluginBinary(p));
+  pane.querySelector('#insp-local-lmd')?.addEventListener('change', (e) => attachLocalLmdForPlugin(p.id, e.target.files?.[0]));
+  pane.querySelector('#insp-local-lmd-alt')?.addEventListener('change', (e) => attachLocalLmdForPlugin(p.id, e.target.files?.[0]));
+  pane.querySelector('#insp-goto-bin')?.addEventListener('click', async () => {
+    try {
+      const res = await resolvePluginBlob(p, pickedVer, { requireReal: false });
+      state.inspectedBytes = res.bytes;
+      state.inspectedResult = res.parsed || parseLmod(res.bytes, p.filename);
+    } catch {
+      loadSampleBinary(p.id);
+    }
     state.inspectorMode = 'live';
     navigate('inspector');
   });
@@ -2450,7 +3586,7 @@ function renderSdInspector(pane) {
   const expectedAux = [];
   for (const it of dev.installed) {
     if (!it.enabled) continue;
-    const p = pluginById.get(it.id);
+    const p = lookupPlugin(it.id);
     for (const aux of (p?.auxFiles || [])) {
       if (!expectedAux.some(x => x.path === aux)) {
         const clean = aux.replace(/\s*\(可选\)$/, '');
@@ -2482,8 +3618,15 @@ function renderSdInspector(pane) {
       </div>
 
       <div class="insp-block">
-        <h4 class="insp-block-title">配套外部文件核查</h4>
-        ${expectedAux.length === 0 ? `<p class="muted" style="margin:0;font-size:var(--text-meta);">当前启用插件无需外部模型或音频素材。</p>` : expectedAux.map(a => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <h4 class="insp-block-title">配套外部文件核查</h4>
+          <label class="btn-secondary btn-sm" style="cursor:pointer;" title="上传 .cube LUT、.raw 快门音、REID.BIN、FACE.BIN、HUMAN8.VPM 或 WIFISRV.ELF">
+            <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+            <span>上传配套文件</span>
+            <input type="file" id="insp-aux-upload" accept=".cube,.CUBE,.raw,.RAW,.bin,.BIN,.vpm,.VPM,.elf,.ELF" multiple hidden>
+          </label>
+        </div>
+        ${expectedAux.length === 0 ? `<p class="muted" style="margin:0;font-size:var(--text-meta);">当前启用插件无需外部模型或音频素材，也可随时上传 .cube / .raw / REID.BIN。</p>` : expectedAux.map(a => `
           <div class="gate-row">
             <div>
               <div class="mono" style="font-weight:600;">${esc(a.path)}</div>
@@ -2515,10 +3658,16 @@ function renderSdInspector(pane) {
     </div>
 
     <div class="insp-footer">
-      <button class="btn-secondary btn-full" id="insp-dl-list-foot" type="button">
-        <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
-        <span>导出 LIST.TXT 备份</span>
-      </button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-secondary btn-sm btn-full" id="insp-backup-kv-zip" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#ic-zip"/></svg>
+          <span>备份 KV / 日志</span>
+        </button>
+        <button class="btn-secondary btn-sm btn-full" id="insp-dl-list-foot" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+          <span>导出 LIST.TXT</span>
+        </button>
+      </div>
     </div>
   `;
 
@@ -2527,6 +3676,11 @@ function renderSdInspector(pane) {
     closeMobileInspector();
     jumpToPluginPreview(state.sdSelectedId);
   });
+  pane.querySelector('#insp-aux-upload')?.addEventListener('change', (e) => {
+    uploadAuxFilesToSd(e.target.files);
+    e.target.value = '';
+  });
+  pane.querySelector('#insp-backup-kv-zip')?.addEventListener('click', backupSdConfigAndLogs);
   const dl = () => { downloadBytes(new TextEncoder().encode(listTxt), 'LIST.TXT'); showToast('已导出 LIST.TXT'); };
   pane.querySelector('#insp-dl-list')?.addEventListener('click', dl);
   pane.querySelector('#insp-dl-list-foot')?.addEventListener('click', dl);
@@ -2538,7 +3692,10 @@ function renderFirmwareInspector(pane) {
   const blocked = isLocal && (!fw || fw.blockedSecret || !fw.valid);
   const verOk = !blocked && fw ? (isLocal ? fw.versionOk : fw.gates.minVersionOk) : false;
   const crcOk = !blocked && fw ? (isLocal ? fw.crcOk : true) : false;
+  const loader1Ok = fw ? (isLocal ? Boolean(fw.loader1Ok) : true) : false;
+  const emptyBootOk = fw ? (isLocal ? Boolean(fw.emptyBootPartsOk) : true) : false;
   const isRec = Boolean(fw && (fw.isRecovery || fw.isRecoveryFile));
+  const isRealCatalogRef = !isLocal && (state.device.channel === 'real-sd' || state.device.channel === 'real-wifi');
 
   pane.innerHTML = `
     <div class="insp-head">
@@ -2547,8 +3704,8 @@ function renderFirmwareInspector(pane) {
     </div>
 
     <div class="insp-scroll insp-enter">
-      ${!fw || blocked ? `
-        <p class="muted" style="margin:0;">${blocked && fw?.error ? esc(fw.error) : '请在左侧选择已验证固件或拖入本地 .BIN 文件。'}</p>
+      ${!fw || (isLocal && fw.blockedSecret) || (isLocal && fw.error) ? `
+        <p class="${fw?.error ? 'tone-danger' : 'muted'}" style="margin:0;">${fw?.error ? esc(fw.error) : '请在左侧「本地导入」拖入本地打好的 .BIN 或 MC8223.upd 文件，或先使用上方 WebUSB 执行双基线跳签。'}</p>
       ` : `
         <div>
           <div class="mono" style="font-weight:700;font-size:var(--text-sub);">/${esc(fw.filename)}</div>
@@ -2556,14 +3713,18 @@ function renderFirmwareInspector(pane) {
         </div>
 
         <div class="insp-block">
-          <h4 class="insp-block-title">强制防砖检查项 (AGENTS.md)</h4>
+          <h4 class="insp-block-title">强制防砖检查项 (boot_guard / AGENTS.md)</h4>
           <div class="gate-row">
             <div><div>版本门槛</div><div class="muted" style="font-size:var(--text-meta);">${isRec ? '官方原厂盲刷 0x0374' : '须 >= 0x0380'}</div></div>
             <span class="status-dot-tag ${verOk ? 'is-ok' : 'is-danger'}">${verOk ? fw.fwVersion : '拒绝'}</span>
           </div>
           <div class="gate-row">
-            <div><div>01_loader1 保护</div><div class="muted" style="font-size:var(--text-meta);">默认保持原厂引导链</div></div>
-            <span class="status-dot-tag is-ok">stock-v37</span>
+            <div><div>01_loader1 SHA-256 核验</div><div class="muted" style="font-size:var(--text-meta);">${esc(fw.loader1Stub || '待校验')}</div></div>
+            <span class="status-dot-tag ${loader1Ok ? (fw.loader1Status === 'opta' ? 'is-warn' : 'is-ok') : 'is-danger'}">${loader1Ok ? (fw.loader1Status === 'opta' ? 'optA' : 'stock-v37') : '未知拦截'}</span>
+          </div>
+          <div class="gate-row">
+            <div><div>引导空项保护</div><div class="muted" style="font-size:var(--text-meta);">boot/loader2/loader3/storage 须为 0 B</div></div>
+            <span class="status-dot-tag ${emptyBootOk ? 'is-ok' : 'is-danger'}">${emptyBootOk ? '0 B 冻结' : '异常拦截'}</span>
           </div>
           <div class="gate-row">
             <div><div>CRC32 [0x200:] 校验</div><div class="muted" style="font-size:var(--text-meta);">须严格匹配容器头 [0x40]</div></div>
@@ -2595,8 +3756,12 @@ function renderFirmwareInspector(pane) {
         <button class="btn-secondary btn-full" id="insp-fw-need-sd" type="button">
           当前 Wi-Fi 为旧版底座，点此切换通道或升级 WIFISRV
         </button>
+      ` : isRealCatalogRef ? `
+        <button class="btn-primary btn-full" id="insp-fw-goto-local" type="button">
+          前往「本地导入」选取本机 .BIN 文件
+        </button>
       ` : `
-        <button class="btn-primary btn-full" id="insp-flash-btn" type="button" ${fw && !blocked && verOk && crcOk ? '' : 'disabled'}>
+        <button class="btn-primary btn-full" id="insp-flash-btn" type="button" ${fw && !blocked && verOk && crcOk && loader1Ok && emptyBootOk ? '' : 'disabled'}>
           ${isWifiMode() ? '经 Wi-Fi 流式推送' : '写入'} /${fw ? esc(fw.filename) : '固件'} 并回读校验 CRC32
         </button>
       `}
@@ -2605,6 +3770,11 @@ function renderFirmwareInspector(pane) {
 
   pane.querySelector('#insp-close-btn')?.addEventListener('click', closeMobileInspector);
   pane.querySelector('#insp-fw-need-sd')?.addEventListener('click', openConnModal);
+  pane.querySelector('#insp-fw-goto-local')?.addEventListener('click', () => {
+    state.fwSourceMode = 'local';
+    state.shouldAnimateStage = false;
+    renderApp();
+  });
   pane.querySelector('#insp-flash-btn')?.addEventListener('click', writeSelectedFirmware);
 }
 
@@ -2648,8 +3818,8 @@ function renderBinaryInspectorPane(pane) {
   pane.querySelector('#insp-close-btn')?.addEventListener('click', closeMobileInspector);
   pane.querySelector('#insp-run-vm-preview')?.addEventListener('click', () => {
     if (!state.inspectedBytes || !res?.filename) return;
-    const stem = (res.header?.modName || res.filename.replace(/\.LMD$/i, '')).toUpperCase();
-    const entry = registerLiveLmdBinary(state.inspectedBytes, res.filename, { isCustom: !pluginById.has(stem) });
+    const stem = (res.lmet?.pluginId || res.header?.modName || res.filename.replace(/\.LMD$/i, '')).toUpperCase();
+    const entry = registerLiveLmdBinary(state.inspectedBytes, res.filename, { isCustom: !lookupPlugin(stem) });
     showToast(`已载入 ${entry.filename}`);
     jumpToPluginPreview(entry.id);
   });
@@ -2678,7 +3848,13 @@ function renderCmdResults(q) {
   const term = q.trim().toLowerCase();
 
   const actions = [
+    { kind: 'cmd', title: '查看 GitHub Actions Release 同步状态与发布台账', sub: '最新提交、构建哈希与公开产物', run: () => openSyncModal() },
     { kind: 'cmd', title: '打开 3:2 机内 Lumen 实时交互预览', sub: '预览启用所选插件后的相机画面与 6 套主题', run: () => navigate('preview') },
+    { kind: 'cmd', title: 'USB 服务模式双基线跳签 (WebUSB 04DA:2370)', sub: 'macOS / Win Chrome 免驱或附带 WinUSB 驱动跳签与固件写入', run: () => navigate('firmware') },
+    { kind: 'cmd', title: '下载 Windows WinUSB 驱动包 (Lumen-S5M2-WinUSB-Driver.zip)', sub: '含一键配置批处理、PowerShell GUID 注入脚本、INF 与卸载脚本', run: () => downloadWindowsDriverKit() },
+    { kind: 'cmd', title: '运行 WebUSB 跳签协议离线自检 (4/4)', sub: '验证双基线护栏、异常值拦截与单地址白名单', run: () => { navigate('firmware'); setTimeout(runFirmwareUsbSelftest, 50); } },
+    { kind: 'cmd', title: '备份 SD 卡 KV 配置与 CORE.LOG (ZIP)', sub: '打包 UD_A.BIN、UD_B.BIN、LIST.TXT 与 CORE.LOG', run: () => backupSdConfigAndLogs() },
+    { kind: 'cmd', title: '导出离线 SD 卡包 LUMIX-SD.zip', sub: '全浏览器通用的真实 .LMD + Core + LIST.TXT 卡包', run: () => exportSdZipBundle(state.batchIds.size ? state.batchIds : state.device.installed.filter(x => x.enabled).map(x => x.id)) },
     { kind: 'cmd', title: '连接真实 SD 卡 / USB / 切换演示场景', sub: '设备与通道中心', run: () => openConnModal() },
     { kind: 'cmd', title: '切换亮色 / 深色工作室主题', sub: '外观设置', run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark') },
     { kind: 'cmd', title: '前往 SD 卡与启动队列', sub: '管理 LIST.TXT 与 LumenCore', run: () => navigate('sd') },
@@ -2719,10 +3895,125 @@ function renderCmdResults(q) {
   });
 }
 
+function openSyncModal() {
+  const modal = document.getElementById('sync-modal');
+  const body = document.getElementById('sync-modal-body');
+  const sync = getStudioSync();
+  const stats = sync.stats || {};
+  const core = sync.core_binary;
+  const wifi = sync.wifisrv_binary;
+  const commits = Array.isArray(sync.recent_commits) ? sync.recent_commits : [];
+  const releases = Array.isArray(sync.public_releases) ? sync.public_releases : [];
+
+  body.innerHTML = `
+    <div class="sd-core-grid">
+      <div class="kv-pair">
+        <span class="kv-k">同步版本 / 提交</span>
+        <span class="kv-v mono">${esc(sync.source_tag || sync.lumen_branch || 'main')} · ${esc(sync.lumen_commit_short || '—')}</span>
+      </div>
+      <div class="kv-pair">
+        <span class="kv-k">提交时间</span>
+        <span class="kv-v mono">${esc((sync.lumen_commit_date || '').replace('T', ' ').slice(0, 19) || '—')}</span>
+      </div>
+      <div class="kv-pair">
+        <span class="kv-k">插件覆盖</span>
+        <span class="kv-v">${stats.total_plugins ?? PLUGIN_CATALOG.length} 枚官方插件 · ${stats.ci_built_plugins ?? PLUGIN_CATALOG.filter(p => p.distPath).length} 枚可直下 · ${stats.hw_verified ?? 0} 真机已验</span>
+      </div>
+      <div class="kv-pair">
+        <span class="kv-k">同步触发机制</span>
+        <span class="kv-v">Lumen Tag / Release → GitHub Actions 自动同步</span>
+      </div>
+    </div>
+
+    ${(core || wifi) ? `
+      <div>
+        <div class="insp-block-title" style="margin-bottom:8px;">已验证系统组件（SHA-256 校验 · 同源 dist/）</div>
+        <div class="sync-list">
+          ${core ? `
+            <div class="sync-item">
+              <div class="sync-item-top">
+                <span class="mono" style="font-weight:700;">LUMEN.LMD · v${esc(core.version)} (ABI v${core.abi_ver})</span>
+                <button class="btn-secondary btn-sm" id="sync-dl-core" type="button">下载 Core</button>
+              </div>
+              <div class="mono muted">${formatBytes(core.size)} · CRC32=0x${esc(core.crc32)} · SHA256=${esc((core.sha256 || '').slice(0, 16))}…</div>
+            </div>
+          ` : ''}
+          ${wifi ? `
+            <div class="sync-item">
+              <div class="sync-item-top">
+                <span class="mono" style="font-weight:700;">WIFISRV.ELF · CPU3 Linux 守护（STA/AP + LNX5）</span>
+                <button class="btn-secondary btn-sm" id="sync-dl-wifi" type="button">下载 WIFISRV</button>
+              </div>
+              <div class="mono muted">${formatBytes(wifi.size)} · CRC32=0x${esc(wifi.crc32)} · SHA256=${esc((wifi.sha256 || '').slice(0, 16))}…</div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    ` : ''}
+
+    ${releases.length ? `
+      <div>
+        <div class="insp-block-title" style="margin-bottom:8px;">公开验证发布台账（已过滤未验证与受限资产）</div>
+        <div class="sync-list">
+          ${releases.slice(0, 5).map(r => `
+            <div class="sync-item">
+              <div class="sync-item-top">
+                <strong class="mono">${esc(r.tag)}</strong>
+                <span class="status-dot-tag ${r.status === 'hw_verified' ? 'is-ok' : 'is-warn'}">${r.status === 'hw_verified' ? '真机已验证' : 'QEMU Pre-release'}</span>
+              </div>
+              <div style="font-size:var(--text-meta);color:var(--ink);">${esc(r.title)}</div>
+              <div class="mono muted">${esc((r.published_at || '').slice(0, 10))} · commit ${esc(r.commit || '—')} · ${r.assets?.length || 0} 个公开资产</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+
+    ${commits.length ? `
+      <div>
+        <div class="insp-block-title" style="margin-bottom:8px;">Lumen 最近变更记录</div>
+        <div class="sync-list">
+          ${commits.slice(0, 6).map(c => `
+            <div class="sync-item">
+              <div class="sync-item-top">
+                <span class="mono tone-accent">${esc(c.sha)}</span>
+                <span class="mono muted">${esc((c.date || '').slice(0, 10))}</span>
+              </div>
+              <div style="font-size:var(--text-meta);">${esc(c.subject)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+  `;
+
+  body.querySelector('#sync-dl-core')?.addEventListener('click', async () => {
+    try {
+      const res = await resolveCoreBlob(getLatestCore(), { requireReal: true });
+      downloadBytes(res.bytes, 'LUMEN.LMD');
+      showToast(`已下载真实 LUMEN.LMD (${formatBytes(res.size)})`);
+    } catch (err) {
+      showToast(err.message || '下载 LUMEN.LMD 失败');
+    }
+  });
+  body.querySelector('#sync-dl-wifi')?.addEventListener('click', async () => {
+    try {
+      const res = await resolveWifisrvBlob({ requireReal: true });
+      downloadBytes(res.bytes, 'WIFISRV.ELF');
+      showToast(`已下载真实 WIFISRV.ELF (${formatBytes(res.size)})`);
+    } catch (err) {
+      showToast(err.message || '下载 WIFISRV.ELF 失败');
+    }
+  });
+  modal.showModal();
+}
+
 function openConnModal() {
   const modal = document.getElementById('conn-modal');
   const body = document.getElementById('conn-modal-body');
   const caps = getBrowserCapabilities();
+  const savedHost = localStorage.getItem('lumen.studio.wifi.host') || state.device.wifiState?.host || '192.168.54.1:8765';
+  const savedPin = localStorage.getItem('lumen.studio.wifi.pin') || state.device.wifiState?.token || '123456';
 
   body.innerHTML = `
     <div>
@@ -2732,16 +4023,16 @@ function openConnModal() {
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
               <svg class="ic tone-accent" aria-hidden="true"><use href="#ic-wifi"/></svg>
-              <span>Wi-Fi 无线直连 · WIFISRV.ELF (HTTP + PIN)</span>
+              <span>Wi-Fi 无线直连 · WIFISRV.ELF (AP 热点 / STA 局域网)</span>
             </div>
             <span class="status-dot-tag ${caps.isHttps ? 'is-warn' : 'is-ok'}">${caps.isHttps ? 'HTTPS 需放行 HTTP' : 'CORS 直连'}</span>
           </div>
           <div class="muted" style="font-size:var(--text-meta);line-height:1.5;">
-            全功能无线对等通道（CORS + PNA 预检）：实时探测 ABI v15 遥测 · 全量清点 SD 卡与 <span class="mono">LIST.TXT</span> · RAM 热推与写卡 · 更新 Core / WIFISRV · <strong>256 KiB 流式推送 170.9 MB 根目录 .BIN / MC8223.UPD 固件并回读校验 CRC32</strong> · 安全删除。
+            支持机内 <strong>AP 热点 (<span class="mono">192.168.54.1:8765</span>)</strong> 与 <strong>STA 路由器模式（填相机屏幕显示的局域网 IP:8765）</strong>：ABI v15 遥测、SD 清点、插件热推写卡、更新 Core/WIFISRV 及 256 KiB 流式推送本地 .BIN 固件。
           </div>
           <div class="wifi-inputs">
-            <input class="inline-input mono" id="wifi-host-in" type="text" value="${esc(state.device.wifiState?.host || '192.168.54.1:8765')}" placeholder="192.168.54.1:8765" aria-label="相机 Wi-Fi 地址">
-            <input class="inline-input mono" id="wifi-pin-in" type="text" value="${esc(state.device.wifiState?.token || '123456')}" placeholder="6 位 PIN" aria-label="6 位 PIN">
+            <input class="inline-input mono" id="wifi-host-in" type="text" value="${esc(savedHost)}" placeholder="192.168.54.1:8765" aria-label="相机 Wi-Fi 地址">
+            <input class="inline-input mono" id="wifi-pin-in" type="text" value="${esc(savedPin)}" placeholder="6 位 PIN" aria-label="6 位 PIN">
             <button class="btn-primary btn-sm" id="m-real-wifi" type="button">连接 Wi-Fi</button>
           </div>
         </div>
@@ -2749,10 +4040,27 @@ function openConnModal() {
         <button class="channel-card ${state.device.channel === 'real-sd' ? 'is-active' : ''}" id="m-real-sd" type="button">
           <div>
             <div style="font-weight:600;">挂载真实 SD 卡目录（File System Access API）</div>
-            <div class="muted" style="font-size:var(--text-meta);">支持读写全部插件、LUMEN.LMD 与 170.9 MB 完整 .BIN / MC8223.upd 固件</div>
+            <div class="muted" style="font-size:var(--text-meta);">支持读写全部插件、LUMEN.LMD 与本地 170.9 MB .BIN / MC8223.upd 固件（写后强制回读）</div>
           </div>
           <span class="status-dot-tag ${caps.fsAccess ? 'is-ok' : 'is-muted'}">${caps.fsAccess ? '支持' : '需 Chrome'}</span>
         </button>
+
+        <div>
+          <button class="channel-card" id="m-real-webusb-unlock" type="button">
+            <div>
+              <div style="font-weight:600;">USB 服务模式双基线跳签 · WebUSB (04DA:2370)</div>
+              <div class="muted" style="font-size:var(--text-meta);">[Playback] + [AF-ON] 开机直连；macOS 免驱，Windows 附带一键 WinUSB 驱动包</div>
+            </div>
+            <span class="status-dot-tag ${caps.webUsb ? 'is-ok' : 'is-muted'}">${caps.webUsb ? '支持' : '需 Chrome'}</span>
+          </button>
+          <div class="conn-driver-bar">
+            <span>Windows 10/11 首次跳签需安装 WinUSB + GUID 配置</span>
+            <button class="btn-secondary btn-sm" id="m-dl-win-driver" type="button">
+              <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+              <span>下载 Windows 驱动包 (.zip)</span>
+            </button>
+          </div>
+        </div>
 
         <button class="channel-card ${state.device.channel === 'real-cdc' ? 'is-active' : ''}" id="m-real-cdc" type="button">
           <div>
@@ -2784,10 +4092,15 @@ function openConnModal() {
     const host = body.querySelector('#wifi-host-in')?.value.trim() || '192.168.54.1:8765';
     const pin = body.querySelector('#wifi-pin-in')?.value.trim() || '123456';
     try {
+      try {
+        localStorage.setItem('lumen.studio.wifi.host', host);
+        localStorage.setItem('lumen.studio.wifi.pin', pin);
+      } catch {}
       showToast(`正在连接 Wi-Fi ${host}…`);
       const connected = await connectWifiDevServer(host, pin);
       state.realRootHandle = null;
       state.device = connected;
+      state.listDirty = false;
       if (typeof connected.wifiState?.themeId === 'number' && connected.wifiState.themeId >= 0 && connected.wifiState.themeId <= 5) {
         state.camThemeId = connected.wifiState.themeId;
       }
@@ -2799,18 +4112,25 @@ function openConnModal() {
     }
   });
 
+  body.querySelector('#m-real-webusb-unlock')?.addEventListener('click', () => {
+    modal.close();
+    navigate('firmware');
+  });
+  body.querySelector('#m-dl-win-driver')?.addEventListener('click', downloadWindowsDriverKit);
+
   body.querySelector('#m-real-sd').addEventListener('click', async () => {
     try {
       const scanned = await openRealSdDirectory();
       state.realRootHandle = scanned.rootHandle;
       state.device = scanned;
+      state.listDirty = false;
       // Feed every real /LUMIX/MODS/*.LMD binary directly into LumenCoreVM so the preview
       // dynamically renders the user's exact SD card plugins (including custom third-party ones)!
       let vmLoaded = 0;
       for (const it of (scanned.installed || [])) {
         if (it.rawBytes && it.valid) {
           try {
-            registerLiveLmdBinary(it.rawBytes, `${it.id}.LMD`, { isCustom: !pluginById.has(it.id) });
+            registerLiveLmdBinary(it.rawBytes, `${it.id}.LMD`, { isCustom: !lookupPlugin(it.id) });
             vmLoaded++;
           } catch {}
         }
@@ -2835,6 +4155,7 @@ function openConnModal() {
       base.core.targetFw = conn.discovery.fwVer;
       base.core.detectSource = `WebSerial 实测 LYR5 (abi=${conn.discovery.abiVer})`;
       state.device = base;
+      state.listDirty = false;
       modal.close();
       showToast(`WebSerial 握手成功：Core ABI v${conn.discovery.abiVer}`);
       renderApp();
@@ -2846,6 +4167,7 @@ function openConnModal() {
   body.querySelectorAll('[data-demo]').forEach(btn => btn.addEventListener('click', () => {
     state.realRootHandle = null;
     state.device = clone(DEMO_PROFILES[btn.dataset.demo]);
+    state.listDirty = false;
     modal.close();
     showToast(`已切换：${state.device.label}`);
     renderApp();
@@ -2863,8 +4185,9 @@ function renderApp() {
   syncMobileInspector();
 }
 
-function boot() {
+async function boot() {
   applyTheme(state.theme);
+  await loadStudioRegistryData();
 
   const hashView = location.hash.replace(/^#\/?/, '');
   if (VALID_VIEWS.includes(hashView)) state.view = hashView;
@@ -2881,12 +4204,14 @@ function boot() {
   document.getElementById('inspector-backdrop')?.addEventListener('click', closeMobileInspector);
   document.getElementById('conn-modal-close')?.addEventListener('click', () => document.getElementById('conn-modal').close());
   document.getElementById('progress-modal-close')?.addEventListener('click', () => document.getElementById('progress-modal').close());
+  document.getElementById('sync-modal-close')?.addEventListener('click', () => document.getElementById('sync-modal').close());
 
   const cmdDlg = document.getElementById('cmd-dialog');
   const cmdInput = document.getElementById('cmd-input');
   cmdInput?.addEventListener('input', (e) => renderCmdResults(e.target.value));
   cmdDlg?.addEventListener('click', (e) => { if (e.target === cmdDlg) cmdDlg.close(); });
   document.getElementById('conn-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  document.getElementById('sync-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {

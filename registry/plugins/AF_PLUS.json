@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "af",
   "asset_tier": "system_service",
+  "role": "plugin",
   "load_priority": 40,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": true,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [
@@ -18,5 +22,11 @@
   "summary": "配套八槽 FOCUSPLUS 底包，实时显示双人物网络与动物眼部 VIP NPU 状态，支持调节 ID 18 候选和分组阈值。",
   "menu_path": "Lumen → 拍摄 → AF_PLUS",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/af_plus"
+  "path": "plugins/af_plus",
+  "size": 8260,
+  "crc32": "291ec2ef",
+  "sha256": "e10e6e5c006ffe1de052bb5b16d942da10fc0b27fc611c1bf851ddc63f2aab2d",
+  "git_commit": "80c572f",
+  "dist_path": "dist/AF_PLUS.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AF_PLUS.LMD"
 }

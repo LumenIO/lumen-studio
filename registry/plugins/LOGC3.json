@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "quality",
   "asset_tier": "stock_asset",
+  "role": "plugin",
   "load_priority": 32,
   "default_off": false,
+  "guarded_setting": true,
+  "locked_if_dep": false,
+  "hotpush_safe": true,
   "requires": [
     "PS_MGR"
   ],

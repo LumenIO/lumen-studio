@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "af",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 46,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": false,
   "requires": [],
   "conflicts": [
     "REIDPLUS"
@@ -22,5 +26,11 @@
   "summary": "纯 L3 移植 S1M2E 松下原厂六层 ReID 管线，30 Hz 复用 VIP NPU 与 8-Hook AF 双通道；默认推荐与 AF_PLUS 搭配，与 REIDPLUS 自动互斥。",
   "menu_path": "Lumen → 拍摄 → 原厂重识别",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/reid_stock"
+  "path": "plugins/reid_stock",
+  "size": 52948,
+  "crc32": "e8ac33a6",
+  "sha256": "e4afc3f57a3679623f0916035bc895e8074e45f9ddf660b1cec405a1df8f7dff",
+  "git_commit": "80c572f",
+  "dist_path": "dist/REIDSTK.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDSTK.LMD"
 }

@@ -1,0 +1,452 @@
+{
+  "schema_version": 1,
+  "source_repo": "https://github.com/LumenIO/lumen",
+  "source_tag": "v0.3.0-rc1",
+  "lumen_branch": "main",
+  "lumen_commit": "80c572f426ed6d1ff4096540813b964c28e0ea1f",
+  "lumen_commit_short": "80c572f",
+  "lumen_commit_date": "2026-12-29T13:06:04+08:00",
+  "lumen_commit_subject": "Add QEMU TCG per-plugin power and activity benchmark platform",
+  "release_repo": "LumenIO/lumen-studio",
+  "release_tag": "lumen-builds",
+  "ci_run_url": null,
+  "stats": {
+    "total_plugins": 24,
+    "ci_built_plugins": 22,
+    "stock_asset_plugins": 3,
+    "hw_verified": 14,
+    "qemu_verified": 8,
+    "experimental": 2,
+    "core_abi_ver": 15
+  },
+  "core_binary": {
+    "filename": "LUMEN.LMD",
+    "version": "0.2.6",
+    "abi_ver": 15,
+    "target_fw": "0x0374",
+    "verify_tier": "hw_verified",
+    "title_zh": "Lumen Core 融合底座",
+    "title_en": "Lumen Core Runtime",
+    "summary": "S5M2 V3.7 L2 插件底座（ABI v15）：提供 S5SY 动态池、六套统一主题与 THM1 实时同步、触控支持、Mid-Hook、自由快捷键、受保护设置 v6 与 Lyre 内存热推。",
+    "size": 199768,
+    "crc32": "e5f19eac",
+    "sha256": "ddcd963c0303e12ee60fbab955ab6d32fc26cc77d1fbb1a9a8fb4afcf30a13eb",
+    "git_commit": "80c572f",
+    "dist_path": "dist/LUMEN.LMD",
+    "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUMEN.LMD"
+  },
+  "wifisrv_binary": {
+    "filename": "WIFISRV.ELF",
+    "size": 92464,
+    "crc32": "508742f0",
+    "sha256": "9ef3abfda2c4b63b87f4f0d060fe5f1663c9b834d477f3b1933cc807e7216706",
+    "git_commit": "80c572f",
+    "dist_path": "dist/WIFISRV.ELF",
+    "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/WIFISRV.ELF"
+  },
+  "recent_commits": [
+    {
+      "sha": "80c572f",
+      "date": "2026-12-29T13:06:04+08:00",
+      "subject": "Add QEMU TCG per-plugin power and activity benchmark platform"
+    },
+    {
+      "sha": "21a4149",
+      "date": "2026-12-29T09:58:37+08:00",
+      "subject": "Add AF lamp control, L1DRY003 diagnostics, and optA-v8 32-bit SDHCI/timer fixes"
+    },
+    {
+      "sha": "39c6805",
+      "date": "2026-12-28T23:57:16+08:00",
+      "subject": "Enable STA and AP switching in the Wi-Fi debug menu"
+    },
+    {
+      "sha": "29e71bf",
+      "date": "2026-12-28T21:10:08+08:00",
+      "subject": "Add V3.7 Loader1 bare-metal rescue, read-only dry-run and PB0 install fault guard"
+    },
+    {
+      "sha": "1c2fb7d",
+      "date": "2026-12-28T21:10:08+08:00",
+      "subject": "Resolve local per-model Lumix AES keys from KEYS.md with legacy fallback"
+    },
+    {
+      "sha": "cfb4551",
+      "date": "2026-12-28T10:07:18+08:00",
+      "subject": "Add RAW, image and video scene capture, chart checks and ISP comparisons"
+    },
+    {
+      "sha": "ea1440c",
+      "date": "2026-12-28T01:43:38+08:00",
+      "subject": "Require a full Loader1 cold boot after installation and blind recovery"
+    },
+    {
+      "sha": "737a29d",
+      "date": "2026-12-28T00:44:14+08:00",
+      "subject": "docs(readme): remove reverse-engineering keywords from root READMEs"
+    },
+    {
+      "sha": "1968358",
+      "date": "2026-12-27T13:04:16+08:00",
+      "subject": "release(v0.3.0-rc1): register qemu_verified Pre-release ledger and update ROADMAP"
+    },
+    {
+      "sha": "366a849",
+      "date": "2026-12-27T13:00:18+08:00",
+      "subject": "fix(ci): fix Linux LP64/glibc/libm portability in host tests and prefer clang-18"
+    }
+  ],
+  "public_releases": [
+    {
+      "tag": "v0.3.0-rc1",
+      "title": "LUMEN v0.3.0-rc1 — Core ABI v15、独立 SDK、22 枚开源插件、统一 WIFISRV.ELF 与零固件 CI（Pre-release）",
+      "status": "qemu_verified",
+      "category": "plugins",
+      "commit": "366a849",
+      "published_at": "2026-12-27T05:04:12Z",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.3.0-rc1",
+      "prerelease": true,
+      "summary": "",
+      "assets": [
+        {
+          "name": "Lumen-SD.zip",
+          "kind": "zip",
+          "size": 434267,
+          "crc32": "3b79cc1e",
+          "sha256": "40a6589dfcd45516fef24e8db7396587ec8aca417268d8f89fb6c1e180a8e51f",
+          "entries": [
+            "LUMIX/LUMEN.LMD",
+            "LUMIX/MODS/AF65.LMD",
+            "LUMIX/MODS/AFOPT.LMD",
+            "LUMIX/MODS/AF_PLUS.LMD",
+            "LUMIX/MODS/AIFOCUS.LMD",
+            "LUMIX/MODS/COLORLAB.LMD",
+            "LUMIX/MODS/DUALFMT.LMD",
+            "LUMIX/MODS/FLSHFST.LMD",
+            "LUMIX/MODS/ISPCLEAN.LMD",
+            "LUMIX/MODS/LCK_SVC.LMD",
+            "LUMIX/MODS/LIST.TXT",
+            "LUMIX/MODS/LITE60.LMD",
+            "LUMIX/MODS/LUTPLUS.LMD",
+            "LUMIX/MODS/M6EVF.LMD",
+            "LUMIX/MODS/MSHUT.LMD",
+            "LUMIX/MODS/PRORES.LMD",
+            "LUMIX/MODS/PS_MGR.LMD",
+            "LUMIX/MODS/RAMDUMP.LMD",
+            "LUMIX/MODS/REC_MGR.LMD",
+            "LUMIX/MODS/REIDPLUS.LMD",
+            "LUMIX/MODS/REIDSTK.LMD",
+            "LUMIX/MODS/SDBENCH.LMD",
+            "LUMIX/MODS/SHUTTER.LMD",
+            "LUMIX/MODS/USBCDC.LMD",
+            "LUMIX/WIFISRV.ELF"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "v0.2.6",
+      "title": "LUMEN v0.2.6 — 全画幅 MOV (Open Gate / 59.94Hz XPan)、六档 MP4 Lite、ProRes (含 5.8K 修复) 与 Core 256 槽扩容",
+      "status": "hw_verified",
+      "category": "plugins",
+      "commit": "2eba839",
+      "published_at": "2026-12-20T19:19:45Z",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.2.6",
+      "prerelease": false,
+      "summary": "",
+      "assets": [
+        {
+          "name": "Lumen-SD.zip",
+          "kind": "zip",
+          "size": 135537,
+          "crc32": "25e6360f",
+          "sha256": "7dabbf92e59aca0b0cd71f5c1dd27e69c5217f46f68d4fcee101529978a2f0db",
+          "entries": [
+            "LUMIX/LUMEN.LMD",
+            "LUMIX/MODS/DUALFMT.LMD",
+            "LUMIX/MODS/FLSHFST.LMD",
+            "LUMIX/MODS/FOCUSPLUS.LMD",
+            "LUMIX/MODS/ISPCLEAN.LMD",
+            "LUMIX/MODS/LIST.TXT",
+            "LUMIX/MODS/LITE60.LMD",
+            "LUMIX/MODS/LUTPLUS.LMD",
+            "LUMIX/MODS/PRORES.LMD",
+            "LUMIX/MODS/PS_MGR.LMD",
+            "LUMIX/MODS/REC_MGR.LMD",
+            "LUMIX/MODS/SHUTTER.LMD"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "v0.2.5",
+      "title": "LUMEN v0.2.5 — S5M2 V3.80 原生 USB-SSD（Stage A–L）与 FOCUSPLUS 眼部接力",
+      "status": "hw_verified",
+      "category": "fused",
+      "commit": "9eab233",
+      "published_at": "2026-12-19T16:04:23Z",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.2.5",
+      "prerelease": false,
+      "summary": "PR #20–#24 合并基线（commit 9eab233）。保留原厂 01_loader1 与目录 h1，变更 05（仅固定 rfs1 槽内 X dfs 含 Stage L s2idle P 重映射）、06、09、12、18。合入原生 S5M2X 风格 USB-SSD（Stage A–L：菜单、机内格式化、双卡共存、MOV 200–800M 44 档、暖启重置、回放盘号映射、单盘录像目标、SD/SSD 挂载切换加固、s2idle P 重映射与 prepare() 24B ABI 修复）以及 FOCUSPLUS 严格 ID-18 隔离与 AI 眼部接力（FOCUSPLUS.LMD 6,484 B）。通过全套静态单测、boot_guard + recovery_guard、QEMU 原厂菜单升级与五区回读...",
+      "assets": [
+        {
+          "name": "Lumen-SD.zip",
+          "kind": "zip",
+          "size": 113003,
+          "crc32": "baac6f3e",
+          "sha256": "68309ffe046540e2bbae24b105afde76386252d3f7648550fd7cdf4d1fc37776",
+          "entries": [
+            "LUMIX/LUMEN.LMD",
+            "LUMIX/MODS/DUALFMT.LMD",
+            "LUMIX/MODS/FLSHFST.LMD",
+            "LUMIX/MODS/FOCUSPLUS.LMD",
+            "LUMIX/MODS/ISPCLEAN.LMD",
+            "LUMIX/MODS/LIST.TXT",
+            "LUMIX/MODS/LITE60.LMD",
+            "LUMIX/MODS/LUTPLUS.LMD",
+            "LUMIX/MODS/PS_MGR.LMD",
+            "LUMIX/MODS/SHUTTER.LMD"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "usbssd-native-v37-d1-local",
+      "title": "S5M2 V3.7 原生 USB-SSD d1 本地研究包",
+      "status": "qemu_verified",
+      "category": "fused",
+      "commit": "ba7601a",
+      "published_at": "2026-12-16T12:40:30Z",
+      "release_url": null,
+      "prerelease": true,
+      "summary": "Stage D 仅限本地 QEMU 验证。基于 ba7601a 未提交工作树，原厂 loader1，版本 0x0380，恢复闭包变更 0。原厂菜单升级、刷后 5 分区回读与引导检查、MC8223.upd 副本盲刷 53 次写入及空卡冷启通过。双空、双卡、仅 SD1、仅 SD2 均通过 200M MOV 与关闭恢复。有卡覆盖无插件与 Lumen 十模块。双空和双卡另测格式化、MP4、保存 ON 冷启、照片回放与单张删除。修复 SD2 首次回放。仅 SD1 的首次 IPU 超时重测通过，原因未定。合成视频夹具，不证明真机持续写入。静照拍摄稳定性、RAW、机内影片回放未验收。禁止上机或发布。详见 mods/plugins/usb_ssd/NATIVE.md 和 work/stageD/d1/REPORT.md。",
+      "assets": []
+    },
+    {
+      "tag": "usbssd-native-v37-format-a3-local",
+      "title": "S5M2 V3.7 原生 USB-SSD format-a3 本地研究包",
+      "status": "qemu_verified",
+      "category": "fused",
+      "commit": "unknown",
+      "published_at": "2026-12-16T06:49:37Z",
+      "release_url": null,
+      "prerelease": true,
+      "summary": "原厂菜单安装、真机静态门禁、NAND 回读和原厂盲刷通过。修正 QEMU Creative Video 预览夹具，保持切档等待 6 秒，movV / lumen / lumen26 各连续 3 次通过，录制与格式化区间 SD 零写入。只在模拟器验证，未上真机。旧失败日志缺少驱动返回点。",
+      "assets": []
+    },
+    {
+      "tag": "usbssd-native-v37-a7-local",
+      "title": "S5M2 V3.7 原生 USB-SSD a7 本地研究包",
+      "status": "qemu_verified",
+      "category": "fused",
+      "commit": "unknown",
+      "published_at": "2026-12-16T04:40:43Z",
+      "release_url": null,
+      "prerelease": true,
+      "summary": "仅限本地 QEMU 研究，未经真机验证，禁止上传。原厂菜单 USB-SSD，卡 1 可留机，备份设置保留，SD 包无需 USBSSD.LMD。原厂菜单升级及写回、双卡无插件 200M MOV 与标准 MP4、旧盘重名、Lumen 重挂及 MC8223.upd 53 次写入恢复通过。合成视频不代表真机吞吐。证据在 work/usb_realhw_v2/native/a7/REPORT.md。",
+      "assets": []
+    },
+    {
+      "tag": "usbssd-v37-r9-local",
+      "title": "S5M2 V3.7 USBSSD r9 本地真机测试包",
+      "status": "qemu_verified",
+      "category": "fused",
+      "commit": "unknown",
+      "published_at": "2026-12-15T14:12:30Z",
+      "release_url": null,
+      "prerelease": true,
+      "summary": "仅本地测试，未上真机，未发布。原厂 loader1、0x0380、策略值 1、目录 h1 全部冻结。双门禁、菜单安装、五区回读、11/11 共载及功能回归通过。另用 USBSSD 单插件卡完成 4K MP4 灰帧录像，2370 帧，SD2 无新增录像，两盘无 MVD 或 MDT。MC8223.upd 盲刷 53 次逻辑写入成功，五区恢复原厂并冷启动。证据见 work/usb_realhw_v2/REPORT.md。",
+      "assets": []
+    },
+    {
+      "tag": "s5m2-v380-pr18-dual-mount-focusplus",
+      "title": "S5M2 V3.80 双挂载入口与 FOCUSPLUS 十模块融合验证",
+      "status": "hw_verified",
+      "category": "fused",
+      "commit": "eaf2aea",
+      "published_at": "2026-12-14T16:03:00Z",
+      "release_url": "https://github.com/LumenIO/lumen/releases/tag/v0.2.4",
+      "prerelease": false,
+      "summary": "PR #18 合并工作树。保留原厂 01_loader1，变更 06、09、12、18。双静态门禁、QEMU 原厂菜单升级、NAND 回读、十模块冷启动、重入与关机清理通过，并已完成真机上机验证（发布为 GitHub Release v0.2.4）。双 exFAT 通过；附加双 FAT32 格式化正向用例因 DFS 短别名 FOCUSP~1.LMD 保护停止、零格式化提交。",
+      "assets": []
+    },
+    {
+      "tag": "v0.2.3-l1-mount-rc1",
+      "title": "S5M2 V3.80 Lumen 双挂载调用点与九模块回归",
+      "status": "qemu_verified",
+      "category": "pure-l1",
+      "commit": "2b502bc",
+      "published_at": "2026-12-14T15:05:24Z",
+      "release_url": null,
+      "prerelease": true,
+      "summary": "本地工作树构建，保留原厂 01_loader1。仅 06、18 载荷变化。双静态门禁、QEMU 菜单安装、NAND 回读、冷启动、Phase-2 重入、双 FAT32、双 exFAT 格式化和关机清理已验证。混插含 0Amber.cube 的两项正向用例未通过，旧 L1 同样在格式化提交前停止。未上真机，未发布。详见 docs/02-plugin-arch/151-L1挂载互斥与Phase-2重入.md。",
+      "assets": [
+        {
+          "name": "DUALFMT.LMD",
+          "kind": "lmod",
+          "size": 8496,
+          "crc32": "351f9258",
+          "sha256": "c9467dfc80fd91debb7ddd93cf9c88b029113217f68c432fb9c6cf5844e23f6b"
+        },
+        {
+          "name": "FLSHFST.LMD",
+          "kind": "lmod",
+          "size": 14600,
+          "crc32": "a9e3e40a",
+          "sha256": "1edfc9504d2739c097fd76ba570c8a9eacd47befbc58e11a6ceb7b5dd5d3727a"
+        },
+        {
+          "name": "ISPCLEAN.LMD",
+          "kind": "lmod",
+          "size": 13656,
+          "crc32": "d7a59c7f",
+          "sha256": "024b118676d2849dc4d62d2721d40f09cb6a16954e6f2026109c28d03a8ada0d"
+        },
+        {
+          "name": "LITE60.LMD",
+          "kind": "lmod",
+          "size": 7536,
+          "crc32": "952d1fa4",
+          "sha256": "26c3b73752f5c6b712c5155a6469b831365be81b3cef4f372b06923f069a315b"
+        },
+        {
+          "name": "LUMEN.LMD",
+          "kind": "lmod",
+          "size": 91584,
+          "crc32": "67fceaf0",
+          "sha256": "098301d1ed3fa761712447180936e10fbeb9a1a93e0c8a890461dfec9724b358"
+        },
+        {
+          "name": "LUTPLUS.LMD",
+          "kind": "lmod",
+          "size": 19256,
+          "crc32": "ac7deed1",
+          "sha256": "0254469bed9a4b74815583c4c72d958b167b64bb98c6902afa32af3cf36dfe3b"
+        },
+        {
+          "name": "PS_MGR.LMD",
+          "kind": "lmod",
+          "size": 26476,
+          "crc32": "5dc7f4ea",
+          "sha256": "787d0842e2faf6c76ef08bfdd8480646d4151f4ea0c159e1a514aead5318b4ae"
+        },
+        {
+          "name": "SHUTTER.LMD",
+          "kind": "lmod",
+          "size": 6520,
+          "crc32": "f9ede066",
+          "sha256": "232303be39d95c86f84ab5ba51a507322d698412d8b379ca748f0250b212cb3d"
+        }
+      ]
+    },
+    {
+      "tag": "s5m2-v38-focusplus-hm8-local",
+      "title": "S5M2 V3.8 · FOCUSPLUS（拍摄→对焦增强，本地 V4）",
+      "status": "hw_verified",
+      "category": "fused",
+      "commit": "ef3240a",
+      "published_at": "2026-12-13T18:52:22Z",
+      "release_url": null,
+      "prerelease": false,
+      "summary": "FOCUSPLUS 中文名改为「对焦增强」并挂载至「拍摄」分类；V4 固件已在真机实测模式 1/2 均跑通。",
+      "assets": [
+        {
+          "name": "QEMU-evidence.zip",
+          "kind": "file",
+          "size": 845664,
+          "crc32": "37811301",
+          "sha256": "cc9e108dc8ac21a22c78f209698d52b1854e7949a7fb7aa4b46e46f039af0af2"
+        }
+      ]
+    },
+    {
+      "tag": "v3.80-focusplus-native-rc1",
+      "title": "S5M2 V3.80 · FOCUSPLUS 原生被摄体识别",
+      "status": "qemu_verified",
+      "category": "fused",
+      "commit": "02f0b4c",
+      "published_at": "2026-12-13T15:18:35Z",
+      "release_url": null,
+      "prerelease": true,
+      "summary": "原生自行车与目标部位，复用摩托车网络。动物眼部组件随固件早期加载，拔卡或停用 SD 模块不撤销该组件。仅经 QEMU 验证。",
+      "assets": [
+        {
+          "name": "FOCUSPLUS.LMD",
+          "kind": "lmod",
+          "size": 5280,
+          "crc32": "4153fd99",
+          "sha256": "77407c0c3d7f18c6e63ef44ac75ca298ad51a2f220ac67f94b5093928d39f3b3"
+        }
+      ]
+    },
+    {
+      "tag": "v0.2.2",
+      "title": "LUMEN v0.2.2 — LUT 扩展库 (LUTPLUS.LMD)",
+      "status": "hw_verified",
+      "category": "plugins",
+      "commit": "f41426f",
+      "published_at": "2026-12-13T13:14:57Z",
+      "release_url": null,
+      "prerelease": false,
+      "summary": "在 v0.2.1 基础上新增 LUTPLUS.LMD 免预处理 LUT 扩展库插件（已通过 QEMU 与真机验收）：直接扫描 SD 卡 LUMIX/LUTS/LIST1–LIST8 原始 .cube 文件（每组 39 槽、共 312 个扩展 LUT + 原厂 39 槽），原生接入 Real-Time LUT、照片格调双层 LUT 1/2 与不透明度调节，支持每列表独立记忆、拍摄菜单下查看 LUT 名称列表、热拔卡回退与原厂写保护。无需重刷 Stage-1 L1 NAND，仅更新 SD 卡 \\LUMIX\\ 目录即可使用。",
+      "assets": [
+        {
+          "name": "LUMEN.LMD",
+          "kind": "lmod",
+          "size": 91528,
+          "crc32": "4c2ced29",
+          "sha256": "db92f2032cb344e409fe593b6e5ec5b3e60e373198df34967cd97eccbc09be88"
+        },
+        {
+          "name": "PS_MGR.LMD",
+          "kind": "lmod",
+          "size": 26476,
+          "crc32": "5dc7f4ea",
+          "sha256": "787d0842e2faf6c76ef08bfdd8480646d4151f4ea0c159e1a514aead5318b4ae"
+        },
+        {
+          "name": "LITE60.LMD",
+          "kind": "lmod",
+          "size": 7536,
+          "crc32": "952d1fa4",
+          "sha256": "26c3b73752f5c6b712c5155a6469b831365be81b3cef4f372b06923f069a315b"
+        },
+        {
+          "name": "SHUTTER.LMD",
+          "kind": "lmod",
+          "size": 6520,
+          "crc32": "f9ede066",
+          "sha256": "232303be39d95c86f84ab5ba51a507322d698412d8b379ca748f0250b212cb3d"
+        },
+        {
+          "name": "FLSHFST.LMD",
+          "kind": "lmod",
+          "size": 14600,
+          "crc32": "a9e3e40a",
+          "sha256": "1edfc9504d2739c097fd76ba570c8a9eacd47befbc58e11a6ceb7b5dd5d3727a"
+        },
+        {
+          "name": "ISPCLEAN.LMD",
+          "kind": "lmod",
+          "size": 13656,
+          "crc32": "d7a59c7f",
+          "sha256": "024b118676d2849dc4d62d2721d40f09cb6a16954e6f2026109c28d03a8ada0d"
+        },
+        {
+          "name": "DUALFMT.LMD",
+          "kind": "lmod",
+          "size": 8400,
+          "crc32": "57081347",
+          "sha256": "ec154e36af19613d61b72065b3d2b72a473e78efc30220cac7e1043d0fc44339"
+        },
+        {
+          "name": "LUTPLUS.LMD",
+          "kind": "lmod",
+          "size": 19256,
+          "crc32": "ac7deed1",
+          "sha256": "0254469bed9a4b74815583c4c72d958b167b64bb98c6902afa32af3cf36dfe3b"
+        }
+      ]
+    }
+  ]
+}

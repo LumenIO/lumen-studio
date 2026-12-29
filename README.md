@@ -65,10 +65,12 @@ python3 -m http.server 4174 --bind 127.0.0.1
 
 | 通道 | 协议 / API | 能力边界 | 安全护栏与限制 |
 | --- | --- | --- | --- |
-| **SD 读卡器 / 相机 USB 存储模式** | File System Access API (`showDirectoryPicker`) | 读写 `/LUMIX/LUMEN.LMD`、`/LUMIX/MODS/*.LMD`、`LIST.TXT` 及根目录 **170.9 MB `.BIN` / `MC8223.upd` 完整固件** | 写入后强制逐字节回读并校验 IEEE CRC32；自动保留 `UD_A.BIN`/`UD_B.BIN`；硬拦截 129,024 B 含密钥 `SD.DAT` |
+| **SD 读卡器 / 相机 USB 存储模式** | File System Access API (`showDirectoryPicker`) | 读写与删除 `/LUMIX/LUMEN.LMD`、`/LUMIX/MODS/*.LMD`、`LIST.TXT`、配套文件（`.cube`/`.raw`/`REID.BIN`/`FACE.BIN`/`HUMAN8.VPM`/`WIFISRV.ELF`）及根目录 **170.9 MB `.BIN` / `MC8223.upd` 完整固件**；支持空白卡一键初始化向导、卡上固件全量 CRC32 流式回读校验与 `UD_A/UD_B/LIST.TXT/CORE.LOG` 一键 ZIP 备份 | 4 MiB 分块流式写入并强制逐字节回读校验 IEEE CRC32；硬拦截删除 `UD_A.BIN`/`UD_B.BIN`/`LUMEN.LMD`/`WIFI.CFG`/`DCIM` 与写入 129,024 B 含密钥 `SD.DAT`；删除插件前强制反向依赖校验 |
 | **Wi-Fi 无线直连 (`WIFISRV.ELF`)** | HTTP/1.1 + Bearer PIN (`http://192.168.54.1:8765`, 已开 `CORS *` + `Private-Network`) | **与 USB / SD 卡全功能对等**：ABI v15 全量遥测（`/api/v1/info` + 64 槽 `/api/v1/ledger`）；SD 全量清点、目录列举、读取 `LIST.TXT`/`CORE.LOG` 与白名单删除（`/api/v1/sd/{info,list,get,delete}`）；`.LMD` 热推与持久化（`/api/v1/push`）；无线更新 `LUMEN.LMD`/`WIFISRV.ELF`（`/api/v1/update`）；**256 KiB 分块零堆流式推送 170.9 MB 根目录 `.BIN` / `MC8223.UPD` 固件**（`/api/v1/fw/{begin,chunk,commit,abort,status}`） | 首块即验 `UPD\0`、`"MC8223\0"` 与版本门槛（`.BIN >= 0x0380`、`MC8223.UPD == 0x0374`）；硬拦截 `SD.DAT` 与敏感文件（`WIFI.CFG` / `DCIM` / `LUMEN.LMD` / `UD_A/B`）；提交阶段强制 256 KiB 流式回读校验全文件与正文 CRC32，异常自动 `DFS_Delete` 清理 |
 | **USB CDC-ACM (`04DA:FFFE`)** | WebSerial API（需启用 `USBCDC.LMD`） | 实时读取 `LYR5`/`DKLG` 探测 Core ABI；`WRITE_EN=1` 时支持 `LYRE_CMD_HOTLOAD` 免拔卡 RAM 热推 | 复用 `lyre_host.py` 严格白名单：仅允许 `version`/`dq`/`eq`，写地址硬锁定在 `0x1035A0000..0x103600000`，硬拦截 `write_rom`/`write_fix`/`write_ow`/`erase` |
-| **USB 服务模式 (`04DA:2370`)** | WebUSB（`Playback + AF-ON` 开机） | 只读诊断 `LDST`/`DKLG`/`LYR5` 状态 | 严格只读，零写入风险 |
+| **USB 服务模式 (`04DA:2370`)** | WebUSB（`[Playback] + [AF-ON]` 开机 2 秒直连；macOS 免驱，Windows 附带一键 WinUSB 驱动包，Linux 附带 udev 规则） | **macOS / Windows / Linux Chrome & Edge 浏览器直连双基线跳签**（1:1 复刻 `tools/recovery/s5m2_sig_unlock.py`，含浏览器内 4/4 离线协议自检）：只读核验 `0x40F88801A` 与 V3.7 代码位 `0x41D1EE8B4 (b.eq)`，单地址白名单写 `0x0001`/`0x0000` 并 `0x75` 回读确认 | 自动识别误连普通 USB 模式 (`04DA:2382`)；严格零重试 + V3.7 代码基线硬门控 + 单地址白名单（仅允许 `0x07C4400D` 写 `0/1`），非 V3.7 或异常原值立即拦截 |
+| **Windows / Linux 驱动包 (`drivers/`)** | 网页一键打包 `Lumen-S5M2-WinUSB-Driver.zip`（纯文本脚本 + INF，零未知二进制） | Windows 10/11 一键向导为 `04DA:2370` 绑定系统内置 `WinUSB` 并写入 WebUSB 必需的 `DeviceInterfaceGUIDs`（兼容 Secure Boot，支持一键调用官方 Zadig 2.9 或零下载系统内置 `WinUsb Device`，附 `04DA:FFFE` CDC INF 与一键无痕卸载脚本）；Linux 提供 `99-lumen-s5m2.rules` | `.bat` 严格采用 CRLF 无 BOM、`.ps1` 采用 CRLF + UTF-8 BOM（兼容 Windows PowerShell 5.1 中文输出）、`.rules` 采用 LF；仓库零 `.exe`/`.sys`/`.dll` 二进制 |
+| **离线 SD 卡包导出** | 浏览器纯 JS PKZIP (`LUMIX-SD.zip`) | 适用于 Safari / Firefox / 移动端或读卡器离线拷卡：一键校验并打包真实 `LUMEN.LMD`、`WIFISRV.ELF`、所选开源 `.LMD` 与拓扑排序 `LIST.TXT` | 同源 `./dist/` 拉取并强制核对 SHA-256 与 LMOD/LMET 完整性；严禁混入含原厂资产的 `CINEA2.LMD` / `LOGC3.LMD` |
 
 ---
 
@@ -79,9 +81,20 @@ python3 -m http.server 4174 --bind 127.0.0.1
 - [lumen_vm.js](lumen_vm.js) — 浏览器端纯 JS AArch64 整数沙箱虚拟机（`LumenCoreVM`），直接运行真实 `.LMD` 机器码并拦截 `osd_register_page`、`osd_mount`、`osd_register_hud`、`osd_register_overlay`、`ps_mgr->register_style` 与实时 `get_item()`/`on_action()` 回调
 - [extracted_hooks.js](extracted_hooks.js) — 由 `node tools/extract_lumen_hooks.mjs` 通过 `LumenCoreVM` 从 22 枚真实 `.LMD` 二进制自动提取的 Core ABI v15 菜单/钩子快照（零硬编码）
 - [camera_preview.js](camera_preview.js) — 100% 钩子驱动的 S5M2 3:2 机内界面渲染器（复刻 `s5m2_ui_mount.h` 分类排序、子页、内联行、分段器、多行抽屉与中英切换，支持拖入任意新 `.LMD` 实时适配）
-- [catalog.js](catalog.js) — 全部 22 枚 L3 插件元数据、多版本 Core 发布记录、固件目录与 `LMET` v1 规范定义
-- [binary_inspect.js](binary_inspect.js) — 浏览器端真实 `LMOD v1/v2`、`LMET v1`、`UPD\0` 解析器及 SD / Wi-Fi / WebSerial 适配器
-- [app.js](app.js) — 版本匹配引擎、依赖拓扑排序、互斥处理与多视图交互控制器
+- [catalog.js](catalog.js) — 全量 24 枚官方 L3 插件目录与动态 `registry/index.json` + `registry/studio_sync.json` 水合加载器、多版本 Core 记录与 `LMET` v1 规范定义
+- [binary_inspect.js](binary_inspect.js) — 浏览器端真实 `LMOD v1/v2`、`LMET v1`、`UPD\0`（含 `01_loader1` SHA-256 与引导空项门禁）解析器、WebUSB `04DA:2370` 双基线跳签协议与离线自检、Windows 驱动包打包器、真实二进制 SHA-256 拉取、纯 JS `LUMIX-SD.zip` / KV 备份打包器及 4 MiB 流式 SD / Wi-Fi / WebSerial 适配器
+- [drivers/](drivers/) — 透明零二进制的 Windows 10/11 WinUSB (`04DA:2370`) + CDC (`04DA:FFFE`) 一键配置脚本、INF、卸载脚本与 Linux `udev` 规则（网页自动按 CRLF/BOM 规范打包为 `Lumen-S5M2-WinUSB-Driver.zip`）
+- [app.js](app.js) — 版本匹配引擎、依赖拓扑排序、互斥与反向依赖护栏、空白 SD 卡向导、配套文件路由、CI 同步台账与多视图交互控制器
+
+---
+
+## 五、Lumen Tag / Release 自动同步机制
+
+`LumenIO/lumen` 仓库通过 `.github/workflows/sync-studio.yml` 在每次发布 **GitHub Release（正式版 / Pre-release）** 或推送 **`v*` 版本标签** 时自动同步至本仓库与 GitHub Pages：
+
+1. **零固件编译与公开合规门禁**：运行 `tools/packaging/sync_studio.py`，零固件构建 `LUMEN.LMD`、`WIFISRV.ELF`、`LCK_SVC.LMD` 与 20 枚纯源码/系统服务插件（若 Release 附带 `Lumen-SD.zip`，同步导入合规的 `REC_MGR.LMD`），全部强制通过 `verify_artifact.py --public`（严禁 `.BIN`/`.UPD`、`SD.DAT`、`CINEA2.LMD`、`LOGC3.LMD`）。
+2. **元数据与 VM 钩子刷新**：更新 `registry/plugins/*.json`（保留社区第三方插件）、`registry/index.json`、`registry/studio_sync.json` 并通过 `scripts/extract_lumen_hooks.mjs --merge` 提取最新 `extracted_hooks.js`。
+3. **零 Git 膨胀二进制分发**：已校验的 `.LMD` / `WIFISRV.ELF` / `CHECKSUMS.txt` 发布至本仓库滚动 Release `lumen-builds`（不提交二进制进 Git 历史）；`pages.yml` 部署 GitHub Pages 时自动下载并按 `SHA-256` 复核进 `_site/dist/`，实现浏览器同源免 CORS 真实下载与写卡。
 
 ---
 

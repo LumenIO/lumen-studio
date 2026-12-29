@@ -843,6 +843,15 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   gap: 8px;
 }
 
+.plugin-cards.is-list .p-card {
+  padding: 12px 15px;
+  gap: 8px;
+}
+
+.plugin-cards.is-list .p-card-desc {
+  -webkit-line-clamp: 1;
+}
+
 .p-card {
   position: relative;
   overflow: hidden;
@@ -1412,6 +1421,11 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 /* =========================================================================
    RESPONSIVE BREAKPOINTS (Tablet 2-Pane & Mobile Native App Shell)
    ========================================================================= */
+@media (max-width: 1360px) {
+  .cmd-trigger { width: 34px; padding: 0; justify-content: center; flex: none; }
+  .cmd-trigger-text, .cmd-trigger .kbd { display: none; }
+}
+
 @media (max-width: 1240px) {
   :root { --sidebar-w: 228px; --inspector-w: 340px; }
   .spotlight-strip { grid-template-columns: 1fr; }
@@ -1612,8 +1626,8 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   min-height: 76px;
   padding: 16px;
   border-radius: 12px;
-  border: 1px dashed var(--line-strong);
-  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-elevated);
   color: var(--muted);
   font-size: var(--text-body);
 }
@@ -2307,6 +2321,352 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .preset-pill-btn:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
 .preset-pill-btn.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* =========================================================================
+   CI SYNC STATUS PILL, WEBUSB UNLOCK WORKBENCH & RELEASE LEDGER
+   ========================================================================= */
+.sync-pill {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-meta);
+  color: var(--muted);
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.sync-pill:hover { border-color: var(--border-strong); background: var(--bg-card-hover); color: var(--ink); }
+.sync-pill-left { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
+.sync-pill-tag { font-family: var(--font-mono); color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.usb-unlock-card {
+  border-radius: var(--rad-lg);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--border-highlight);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.usb-unlock-head {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.usb-unlock-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.usb-unlock-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.usb-steps-ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--text-body);
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.usb-unlock-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.usb-unlock-log {
+  margin: 0;
+  padding: 11px 13px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sync-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sync-item {
+  padding: 10px 12px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sync-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sync-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+.sync-link:hover { text-decoration: underline; }
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.search-inline {
+  flex: 1;
+  min-width: 180px;
+  max-width: 340px;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.search-inline .ic {
+  position: absolute;
+  left: 10px;
+  color: var(--dim);
+  pointer-events: none;
+}
+.search-inline input {
+  width: 100%;
+  height: 34px;
+  padding: 0 30px 0 32px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: var(--text-body);
+  color: var(--ink);
+  transition: border-color 140ms var(--ease);
+}
+.search-inline input:focus { border-color: var(--accent); outline: none; }
+.search-inline input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.search-clear {
+  position: absolute;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+}
+.search-clear:hover { background: var(--bg-elevated); color: var(--ink); }
+
+.fw-meta-note {
+  padding: 10px 12px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: var(--text-meta);
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+/* Driver Kit Setup Section (seamlessly divided inside WebUSB card, zero nested card cage) */
+.driver-section {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.driver-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.driver-title {
+  font-size: var(--text-body);
+  font-weight: 650;
+  color: var(--ink);
+}
+.driver-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--text-body);
+  color: var(--muted);
+  line-height: 1.55;
+}
+.driver-panel p { margin: 0; }
+.driver-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.driver-actions a.btn-secondary {
+  text-decoration: none;
+}
+.driver-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+}
+.driver-cmd-row code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+/* Collapsible Local Firmware Build Hint */
+.fw-build-hint {
+  margin-top: -4px;
+  margin-bottom: 14px;
+  border-radius: var(--rad-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.fw-build-hint summary {
+  padding: 11px 14px;
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: color 140ms var(--ease), background-color 140ms var(--ease);
+}
+.fw-build-hint summary::-webkit-details-marker { display: none; }
+.fw-build-hint summary:hover { color: var(--ink); background: var(--bg-card-hover); }
+.fw-build-hint-body {
+  padding: 0 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--text-meta);
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+/* Blank SD Card 1-Click Starter Wizard */
+.blank-init-card {
+  border-radius: var(--rad-lg);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--border-highlight);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.blank-init-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.blank-init-head h3 { margin: 0; font-size: var(--text-sub); font-weight: 700; }
+.blank-init-head p { margin: 4px 0 0; font-size: var(--text-body); color: var(--muted); }
+.blank-init-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.blank-preset-btn {
+  text-align: left;
+  padding: 13px 14px;
+  border-radius: var(--rad-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), transform 140ms var(--ease);
+}
+.blank-preset-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+.blank-preset-title {
+  font-size: var(--text-body);
+  font-weight: 650;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.blank-preset-desc {
+  font-size: var(--text-meta);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* SD Card Action Toolbar (Secondary row for mobile + desktop) */
+.sd-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.sd-action-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.conn-driver-bar {
+  margin-top: 6px;
+  padding: 9px 12px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--text-meta);
+  color: var(--muted);
+}
+
+@media (max-width: 760px) {
+  .blank-init-grid { grid-template-columns: 1fr; }
+  .driver-cmd-row { flex-direction: column; align-items: stretch; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

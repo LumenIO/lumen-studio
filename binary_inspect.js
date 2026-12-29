@@ -1,7 +1,7 @@
 // Lumen Studio — Real Browser Binary Parsers (LMOD v1/v2, LMET v1, UPD\0) & Web Hardware Adapters
 // Supports File System Access API (SD Card), WebSerial (04DA:FFFE CDC-ACM / Lyre), and WebUSB (04DA:2370).
 
-import { CORE_RELEASES, PLUGIN_CATALOG } from './catalog.js';
+import { CORE_RELEASES, getPluginById } from './catalog.js';
 
 // ---- IEEE 802.3 CRC32 (identical to zlib.crc32 & lmod_crc32) ----
 const CRC_TABLE = new Uint32Array(256);
@@ -13,12 +13,16 @@ for (let i = 0; i < 256; i++) {
   CRC_TABLE[i] = c >>> 0;
 }
 
-export function crc32(bytes, start = 0, end = bytes.length) {
-  let c = 0xFFFFFFFF;
+export function crc32Update(crcState, bytes, start = 0, end = bytes.length) {
+  let c = crcState >>> 0;
   for (let i = start; i < end; i++) {
     c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
   }
-  return (c ^ 0xFFFFFFFF) >>> 0;
+  return c >>> 0;
+}
+
+export function crc32(bytes, start = 0, end = bytes.length) {
+  return (crc32Update(0xFFFFFFFF, bytes, start, end) ^ 0xFFFFFFFF) >>> 0;
 }
 
 export function hex32(val) {
@@ -366,6 +370,48 @@ export function synthesizeLmdBinary({
   return total;
 }
 
+// ---- SHA-256 Helper (Browser WebCrypto + Node crypto fallback) ----
+export async function sha256Hex(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    const hashBuf = await crypto.subtle.digest('SHA-256', u8);
+    return Array.from(new Uint8Array(hashBuf))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  const nodeCrypto = await import('node:crypto');
+  return nodeCrypto.createHash('sha256').update(u8).digest('hex');
+}
+
+// ---- Boot-Guard Known V3.7 loader1 H1 Hashes (mirrors tools/guards/boot_guard.py) ----
+export const STOCK_LOADER1_H1_V37 =
+  'f2fd6cd3d04f30e4aa55068a76197068e06d6487853df872a63fb0b65522a7ad';
+
+export const OPTA_LOADER1_H1_LABELS = {
+  'd3539255b9550f905c0e5cfc4e412c25df4dd80bb3ad9ab73e7f4638998a0d2a': 'optA-v1 (已登记)',
+  '331d79f0477562128386069cc6881a3ad84a6229a93db2bcc32fe02983a025a4': 'optA-v2 (Playback+快门)',
+  '0a62902435f74a32a7c580cb19cca88f70843cf55ae17bb8c63753dfb4c4af1c': 'optA-v3 (Playback+LVF)',
+  'a6f01f05cbf715bf7f5c3987efa5ec11ee8b4244d4bdfe9a19b11853512ce534': 'optA-v4 (Core-0+LVF)',
+  'fba4a44f2637e0cd2db3913863e071ece4a9f170e0975a328e100e8d7254505a': 'optA-v5 (SMPEN+SD供电)',
+  'a60d3bf92636dfbf08c3e48b3c732b45a85210fa3a5026e331449c482f53cad2': 'optA-v6 (Fail-Safe)',
+  '98c12d5173d481cb661128bda552a16c4d6ff450880569961fcf5cfbbbc574fd': 'optA-v7 (自包含裸机SD救砖)',
+  '1b241c789cfd26702d33c340f25e2cafa371e745f43519d96791d76d6f7c3400': 'optA-v8 (32位SDHCI+AF灯)',
+};
+
+const EMPTY_BOOT_PART_NAMES = new Set(['boot', 'loader2', 'loader3', 'storage']);
+
+export function classifyLoader1H1(h1Hex) {
+  const low = String(h1Hex || '').toLowerCase();
+  if (!low) return { status: 'missing', ok: false, isStock: false, label: '缺失 loader1 哈希' };
+  if (low === STOCK_LOADER1_H1_V37) {
+    return { status: 'stock', ok: true, isStock: true, label: 'stock-v37 (官方原厂无桩)' };
+  }
+  if (OPTA_LOADER1_H1_LABELS[low]) {
+    return { status: 'opta', ok: true, isStock: false, label: OPTA_LOADER1_H1_LABELS[low] };
+  }
+  return { status: 'unknown', ok: false, isStock: false, label: `未知 loader1 (${low.slice(0, 12)}…)` };
+}
+
 // ---- Real LUMIX UPD\0 Firmware Container Parser ----
 export function parseUpd(buffer, filename = '') {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
@@ -409,6 +455,7 @@ export function parseUpd(buffer, filename = '') {
 
   const partitions = [];
   let loader1H1 = null;
+  let emptyBootPartsOk = true;
   if (tableOff > 0) {
     for (let i = 0; i < partCount && tableOff + (i + 1) * 92 <= bytes.length; i++) {
       const p = tableOff + i * 92;
@@ -419,6 +466,7 @@ export function parseUpd(buffer, filename = '') {
       const h1Hex = Array.from(bytes.subarray(p + 28, p + 60))
         .map(b => b.toString(16).padStart(2, '0')).join('');
       if (name === 'loader1' && i === 1) loader1H1 = h1Hex;
+      if (EMPTY_BOOT_PART_NAMES.has(name) && size !== 0) emptyBootPartsOk = false;
       partitions.push({ idx: i, name, addrA, size, flags, h1Short: h1Hex.slice(0, 12) });
     }
   }
@@ -427,9 +475,11 @@ export function parseUpd(buffer, filename = '') {
   const crcOk = calcCrc === hdrCrc;
   const isRecoveryFile = upperName === 'MC8223.UPD';
   const versionOk = isRecoveryFile ? verHi === 0x0374 : verHi >= 0x0380;
+  const loader1Check = classifyLoader1H1(loader1H1);
+  const bootChainOk = loader1Check.ok && emptyBootPartsOk;
 
   return {
-    valid: crcOk && partCount >= 8,
+    valid: crcOk && partCount >= 8 && bootChainOk,
     kind: 'upd',
     filename: filename || 'FIRMWARE.BIN',
     totalSize: bytes.length,
@@ -445,6 +495,11 @@ export function parseUpd(buffer, filename = '') {
     isRecoveryFile,
     partCount,
     loader1H1,
+    loader1Status: loader1Check.status,
+    loader1Ok: loader1Check.ok,
+    loader1Stub: loader1Check.label,
+    emptyBootPartsOk,
+    bootChainOk,
     partitions,
     hexPreview: hexBytes(bytes, 0, 80),
   };
@@ -507,9 +562,8 @@ export function checkDependencyAndConflicts(installedList) {
     if (it.enabled) enabledIdx.set(it.id, idx);
   });
 
-  const catalogMap = new Map(PLUGIN_CATALOG.map(p => [p.id, p]));
   for (const [id, idx] of enabledIdx.entries()) {
-    const meta = catalogMap.get(id);
+    const meta = getPluginById(id);
     if (!meta) continue;
     for (const req of meta.requires) {
       if (!enabledIdx.has(req)) {
@@ -541,10 +595,9 @@ export function checkDependencyAndConflicts(installedList) {
 }
 
 export function topoSortPlugins(installedList) {
-  const catalogMap = new Map(PLUGIN_CATALOG.map(p => [p.id, p]));
   return [...installedList].sort((a, b) => {
-    const pa = catalogMap.get(a.id)?.loadPriority ?? 50;
-    const pb = catalogMap.get(b.id)?.loadPriority ?? 50;
+    const pa = getPluginById(a.id)?.loadPriority ?? 50;
+    const pb = getPluginById(b.id)?.loadPriority ?? 50;
     if (pa !== pb) return pa - pb;
     return a.id.localeCompare(b.id);
   });
@@ -725,7 +778,7 @@ export async function scanRealSdDirectory(rootHandle) {
     installed.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
   }
 
-  // 3. Scan SD root for UPD firmware .BIN / .upd (only inspect headers for speed if large)
+  // 3. Scan SD root for UPD firmware .BIN / .upd (parse 64 KiB header + partition table + loader1 h1)
   let sdFirmware = { present: false, filename: null };
   for await (const [name, handle] of rootHandle.entries()) {
     if (handle.kind !== 'file') continue;
@@ -733,12 +786,44 @@ export async function scanRealSdDirectory(rootHandle) {
     if (!upper.endsWith('.BIN') && !upper.endsWith('.UPD')) continue;
     const file = await handle.getFile();
     if (file.size < 0x1000) continue;
-    // Read header + table first (64 KiB) to avoid hanging UI on 170 MB scan
     const headBytes = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
     if (td.decode(headBytes.subarray(0, 4)) !== 'UPD\0') continue;
     const dv = new DataView(headBytes.buffer);
     const verHi = dv.getUint16(0x1E, true);
     const hdrCrc = dv.getUint32(0x40, true);
+    const isRecoveryFile = upper === 'MC8223.UPD';
+
+    // Parse partition table right from the 64 KiB header (no 171 MB read needed on mount)
+    let tableOff = -1;
+    let partCount = 0;
+    for (let off = 0x100; off < Math.min(headBytes.length - 96, 0x1000); off += 4) {
+      const cnt = dv.getUint32(off, true);
+      if (cnt < 8 || cnt > 300) continue;
+      const nm = readCString(headBytes, off + 4, 12);
+      const fl = dv.getUint32(off + 4 + 24, true);
+      if (nm.length >= 2 && /^[A-Za-z0-9_.\-]+$/.test(nm) && fl <= 8) {
+        tableOff = off + 4;
+        partCount = cnt;
+        break;
+      }
+    }
+    let loader1H1 = null;
+    let emptyBootPartsOk = true;
+    if (tableOff > 0) {
+      for (let i = 0; i < partCount && tableOff + (i + 1) * 92 <= headBytes.length; i++) {
+        const p = tableOff + i * 92;
+        const pname = readCString(headBytes, p, 12);
+        const psize = dv.getUint32(p + 16, true);
+        if (pname === 'loader1' && i === 1) {
+          loader1H1 = Array.from(headBytes.subarray(p + 28, p + 60))
+            .map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+        if (EMPTY_BOOT_PART_NAMES.has(pname) && psize !== 0) emptyBootPartsOk = false;
+      }
+    }
+    const l1 = classifyLoader1H1(loader1H1);
+    const versionOk = isRecoveryFile ? verHi === 0x0374 : verHi >= 0x0380;
+
     sdFirmware = {
       present: true,
       filename: name,
@@ -746,10 +831,17 @@ export async function scanRealSdDirectory(rootHandle) {
       fwVersion: hex16(verHi),
       size: file.size,
       crc32: hex32(hdrCrc),
-      crcOk: null, // full 170MB CRC computed on demand
-      loader1Stub: '已识别 UPD\\0 头（点选校验完整 CRC32）',
+      crcOk: null, // full 170.9 MB CRC32 verified on demand via verifyRealSdFirmwareFull()
+      partCount,
+      loader1H1,
+      loader1Status: l1.status,
+      loader1Ok: l1.ok,
+      loader1Stub: l1.label,
+      emptyBootPartsOk,
+      versionOk,
+      isRecoveryFile,
       changedPartitions: [],
-      bootGuard: verHi >= 0x0380 ? 'header-ok' : (upper === 'MC8223.UPD' ? 'stock-recovery' : 'version-low'),
+      bootGuard: (l1.ok && emptyBootPartsOk && versionOk) ? 'header-ok' : 'gate-warn',
     };
     break;
   }
@@ -767,6 +859,8 @@ export async function scanRealSdDirectory(rootHandle) {
       };
     }
     if (await readFileBytes(lumixDir, 'REID.BIN')) auxPresent.push('\\LUMIX\\REID.BIN');
+    if (await readFileBytes(lumixDir, 'FACE.BIN')) auxPresent.push('\\LUMIX\\FACE.BIN');
+    if (await readFileBytes(lumixDir, 'HUMAN8.VPM')) auxPresent.push('\\LUMIX\\HUMAN8.VPM');
     if (await readFileBytes(lumixDir, 'WIFISRV.ELF')) auxPresent.push('\\LUMIX\\WIFISRV.ELF');
     if (await getSubDir(lumixDir, 'SHUTTER', false)) auxPresent.push('\\LUMIX\\SHUTTER\\*.RAW');
     if (await getSubDir(lumixDir, 'LUT', false)) auxPresent.push('\\LUMIX\\LUT\\LIST1\\*.CUBE');
@@ -780,7 +874,7 @@ export async function scanRealSdDirectory(rootHandle) {
     driveLabel: `${rootHandle.name} (浏览器本地直写)`,
     cameraModel: sdFirmware.modelId ? `DC-S5M2 (${sdFirmware.modelId})` : 'DC-S5M2 (MC8223)',
     bodyFw: sdFirmware.present ? `卡上固件 ${sdFirmware.fwVersion}` : '由机身 NAND 决定（需按需核对底包能力）',
-    fwCaps: coreInfo.abiVer >= 15 ? ['FOCUSPLUS_8SLOT', 'USBSSD_NATIVE', 'EXT_TIER2'] : ['FOCUSPLUS_8SLOT'],
+    fwCaps: coreInfo.abiVer >= 15 ? ['FOCUSPLUS_8SLOT', 'USBSSD_NATIVE', 'WIFI_SHMBOOT', 'EXT_TIER2'] : ['FOCUSPLUS_8SLOT'],
     core: coreInfo,
     sdFirmware,
     kvBackup,
@@ -789,35 +883,271 @@ export async function scanRealSdDirectory(rootHandle) {
   };
 }
 
-// Write bytes to SD card path with mandatory readback + CRC32 verification
+export async function ensureSdWritePermission(rootHandle) {
+  if (!rootHandle) throw new Error('尚未挂载真实 SD 卡目录');
+  if (typeof rootHandle.queryPermission === 'function') {
+    const cur = await rootHandle.queryPermission({ mode: 'readwrite' });
+    if (cur === 'granted') return true;
+    if (typeof rootHandle.requestPermission === 'function') {
+      const req = await rootHandle.requestPermission({ mode: 'readwrite' });
+      if (req === 'granted') return true;
+    }
+    throw new Error('SD 卡目录写入权限未授权，请在浏览器弹窗中允许读写访问后重试');
+  }
+  return true;
+}
+
+const SD_STREAM_CHUNK = 4 * 1024 * 1024; // 4 MiB streaming chunks for 170.9 MB firmware writes
+
+// Write bytes to SD card path with chunked streaming + mandatory byte-for-byte readback + CRC32 verification
 export async function writeRealSdFileWithVerify(rootHandle, segments, dataBytes, onProgress) {
+  await ensureSdWritePermission(rootHandle);
+  const filename = segments[segments.length - 1];
+  const upperName = String(filename || '').toUpperCase();
+  if (upperName === 'SD.DAT' || (upperName.endsWith('.DAT') && dataBytes.length === 129024)) {
+    throw new Error('安全红线拦截：禁止通过网页向 SD 卡写入含 AES-5 轮密钥的 SD.DAT');
+  }
+
   let dir = rootHandle;
   for (let i = 0; i < segments.length - 1; i++) {
     dir = await dir.getDirectoryHandle(segments[i], { create: true });
   }
-  const filename = segments[segments.length - 1];
   const expectedCrc = crc32(dataBytes);
-  onProgress?.(25, `正在写入 /${segments.join('/')} (${formatBytes(dataBytes.length)})…`);
+  const total = dataBytes.length;
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  onProgress?.(4, `正在写入 /${segments.join('/')} (${formatBytes(total)})…`);
 
   const fh = await dir.getFileHandle(filename, { create: true });
   const writable = await fh.createWritable();
-  await writable.write(dataBytes);
-  await writable.close();
+  try {
+    if (total <= SD_STREAM_CHUNK) {
+      await writable.write(dataBytes);
+      onProgress?.(48, `写入完成 (${formatBytes(total)})，准备逐字节回读…`);
+    } else {
+      let off = 0;
+      let lastReport = 0;
+      while (off < total) {
+        const end = Math.min(off + SD_STREAM_CHUNK, total);
+        await writable.write(dataBytes.subarray(off, end));
+        off = end;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (off === total || now - lastReport >= 350) {
+          lastReport = now;
+          const dt = Math.max((now - t0) / 1000, 0.001);
+          const mbps = (off / (1024 * 1024)) / dt;
+          const pct = Math.round(5 + (off / total) * 45);
+          onProgress?.(pct, `流式写入 ${formatBytes(off)} / ${formatBytes(total)} (${mbps.toFixed(1)} MB/s)`);
+        }
+      }
+    }
+    await writable.close();
+  } catch (err) {
+    try { await writable.abort(); } catch {}
+    throw err;
+  }
 
-  onProgress?.(70, '正在回读卡上字节并比对 CRC32…');
-  const readback = new Uint8Array(await (await fh.getFile()).arrayBuffer());
-  const actualCrc = crc32(readback);
-  let byteExact = readback.length === dataBytes.length;
-  if (byteExact) {
-    for (let i = 0; i < dataBytes.length; i++) {
-      if (readback[i] !== dataBytes[i]) { byteExact = false; break; }
+  onProgress?.(54, '正在分块回读卡上字节并比对 CRC32…');
+  const file = await fh.getFile();
+  if (file.size !== total) {
+    if (!PROTECTED_SD_DELETE_NAMES.has(upperName)) {
+      try { await dir.removeEntry(filename); } catch {}
+    }
+    throw new Error(`写卡回读长度不一致！期望 ${total} B，卡上实读 ${file.size} B（已自动清理损坏文件）`);
+  }
+
+  let crcState = 0xFFFFFFFF;
+  let byteExact = true;
+  let readOff = 0;
+  let lastReadReport = 0;
+  const tRead = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  while (readOff < total) {
+    const end = Math.min(readOff + SD_STREAM_CHUNK, total);
+    const sliceBuf = new Uint8Array(await file.slice(readOff, end).arrayBuffer());
+    const expectedSlice = dataBytes.subarray(readOff, end);
+    if (sliceBuf.length !== expectedSlice.length) {
+      byteExact = false;
+      break;
+    }
+    for (let i = 0; i < sliceBuf.length; i++) {
+      if (sliceBuf[i] !== expectedSlice[i]) { byteExact = false; break; }
+    }
+    if (!byteExact) break;
+    crcState = crc32Update(crcState, sliceBuf);
+    readOff = end;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (total > SD_STREAM_CHUNK && (readOff === total || now - lastReadReport >= 350)) {
+      lastReadReport = now;
+      const dt = Math.max((now - tRead) / 1000, 0.001);
+      const mbps = (readOff / (1024 * 1024)) / dt;
+      const pct = Math.round(55 + (readOff / total) * 43);
+      onProgress?.(pct, `逐字节回读校验 ${formatBytes(readOff)} / ${formatBytes(total)} (${mbps.toFixed(1)} MB/s)`);
     }
   }
+
+  const actualCrc = (crcState ^ 0xFFFFFFFF) >>> 0;
   if (!byteExact || actualCrc !== expectedCrc) {
-    throw new Error(`写卡回读校验失败！期望 CRC32=${hex32(expectedCrc)}，卡上实读=${hex32(actualCrc)}`);
+    if (!PROTECTED_SD_DELETE_NAMES.has(upperName)) {
+      try { await dir.removeEntry(filename); } catch {}
+    }
+    throw new Error(`写卡回读校验失败！期望 CRC32=${hex32(expectedCrc)}，卡上实读=${hex32(actualCrc)}（已自动清理损坏文件）`);
   }
-  onProgress?.(100, `回读逐字节一致 · CRC32=${hex32(actualCrc)} OK`);
-  return { filename, size: readback.length, crc32: hex32(actualCrc), verified: true };
+  onProgress?.(100, `回读逐字节一致 · CRC32=0x${hex32(actualCrc)} OK`);
+  return { filename, size: file.size, crc32: hex32(actualCrc), verified: true };
+}
+
+const PROTECTED_SD_DELETE_NAMES = new Set(['UD_A.BIN', 'UD_B.BIN', 'WIFI.CFG', 'DCIM', 'LUMEN.LMD', 'SD.DAT']);
+
+export async function deleteRealSdFile(rootHandle, segments) {
+  await ensureSdWritePermission(rootHandle);
+  if (!Array.isArray(segments) || segments.length === 0) {
+    throw new Error('无效的 SD 卡删除路径');
+  }
+  for (const s of segments) {
+    if (!s || s === '.' || s === '..' || /[\\/]/.test(s)) {
+      throw new Error(`非法路径段: ${s}`);
+    }
+  }
+  const filename = segments[segments.length - 1];
+  if (PROTECTED_SD_DELETE_NAMES.has(filename.toUpperCase())) {
+    throw new Error(`安全护栏拦截：禁止删除受保护文件 ${filename}`);
+  }
+  let dir = rootHandle;
+  for (let i = 0; i < segments.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(segments[i], { create: false });
+  }
+  await dir.removeEntry(filename);
+  return { deleted: true, path: `/${segments.join('/')}` };
+}
+
+// Stream-verify an existing root .BIN / MC8223.upd on a real SD card without allocating 171 MiB RAM
+export async function verifyRealSdFirmwareFull(rootHandle, filename, onProgress) {
+  const fh = await rootHandle.getFileHandle(filename, { create: false });
+  const file = await fh.getFile();
+  if (file.size < 0x400) throw new Error(`/${filename} 体积过小 (${file.size} B)`);
+
+  const head = new Uint8Array(await file.slice(0, Math.min(65536, file.size)).arrayBuffer());
+  if (td.decode(head.subarray(0, 4)) !== 'UPD\0') throw new Error(`/${filename} 非 UPD\\0 容器`);
+  const dv = new DataView(head.buffer);
+  const verHi = dv.getUint16(0x1E, true);
+  const hdrCrc = dv.getUint32(0x40, true);
+  const modelId = readCString(head, 0x0C, 16);
+  const isRecoveryFile = filename.toUpperCase() === 'MC8223.UPD';
+  const versionOk = isRecoveryFile ? verHi === 0x0374 : verHi >= 0x0380;
+
+  let tableOff = -1;
+  let partCount = 0;
+  for (let off = 0x100; off < Math.min(head.length - 96, 0x1000); off += 4) {
+    const cnt = dv.getUint32(off, true);
+    if (cnt < 8 || cnt > 300) continue;
+    const nm = readCString(head, off + 4, 12);
+    const fl = dv.getUint32(off + 4 + 24, true);
+    if (nm.length >= 2 && /^[A-Za-z0-9_.\-]+$/.test(nm) && fl <= 8) {
+      tableOff = off + 4;
+      partCount = cnt;
+      break;
+    }
+  }
+  let loader1H1 = null;
+  let emptyBootPartsOk = true;
+  if (tableOff > 0) {
+    for (let i = 0; i < partCount && tableOff + (i + 1) * 92 <= head.length; i++) {
+      const p = tableOff + i * 92;
+      const pname = readCString(head, p, 12);
+      const psize = dv.getUint32(p + 16, true);
+      if (pname === 'loader1' && i === 1) {
+        loader1H1 = Array.from(head.subarray(p + 28, p + 60))
+          .map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+      if (EMPTY_BOOT_PART_NAMES.has(pname) && psize !== 0) emptyBootPartsOk = false;
+    }
+  }
+  const l1 = classifyLoader1H1(loader1H1);
+
+  let crcState = 0xFFFFFFFF;
+  let off = 0x200;
+  const total = file.size;
+  let lastReport = 0;
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  while (off < total) {
+    const end = Math.min(off + SD_STREAM_CHUNK, total);
+    const chunk = new Uint8Array(await file.slice(off, end).arrayBuffer());
+    crcState = crc32Update(crcState, chunk);
+    off = end;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (off === total || now - lastReport >= 350) {
+      lastReport = now;
+      const dt = Math.max((now - t0) / 1000, 0.001);
+      const mbps = ((off - 0x200) / (1024 * 1024)) / dt;
+      onProgress?.(Math.round((off / total) * 100), `正在流式校验 /${filename}: ${formatBytes(off)} / ${formatBytes(total)} (${mbps.toFixed(1)} MB/s)`);
+    }
+  }
+  const calcCrc = (crcState ^ 0xFFFFFFFF) >>> 0;
+  const crcOk = calcCrc === hdrCrc;
+
+  return {
+    filename,
+    modelId,
+    fwVersion: hex16(verHi),
+    size: total,
+    hdrCrc32: hex32(hdrCrc),
+    calcCrc32: hex32(calcCrc),
+    crcOk,
+    versionOk,
+    partCount,
+    loader1H1,
+    loader1Ok: l1.ok,
+    loader1Status: l1.status,
+    loader1Stub: l1.label,
+    emptyBootPartsOk,
+    bootChainOk: l1.ok && emptyBootPartsOk,
+    allOk: crcOk && versionOk && l1.ok && emptyBootPartsOk,
+  };
+}
+
+// Route auxiliary files (.cube, .raw, REID.BIN, FACE.BIN, HUMAN8.VPM, WIFISRV.ELF) to exact S5M2 SD paths
+export function routeAuxFileToSdPath(filename, byteLength = 0) {
+  const raw = String(filename || '').trim();
+  const upper = raw.toUpperCase();
+  if (!raw) throw new Error('文件名为空');
+  if (upper === 'SD.DAT' || (upper.endsWith('.DAT') && byteLength === 129024)) {
+    throw new Error('安全红线拦截：禁止经由网页上传含密钥的 SD.DAT');
+  }
+  const directLumix = new Set(['REID.BIN', 'FACE.BIN', 'HUMAN8.VPM', 'WIFISRV.ELF']);
+  if (directLumix.has(upper)) {
+    return { segments: ['LUMIX', upper], relPath: upper, label: `/LUMIX/${upper}` };
+  }
+  const make83 = (name, ext) => {
+    const base = name.replace(/\.[^.]+$/, '').toUpperCase().replace(/[^A-Z0-9_]/g, '').slice(0, 8) || 'FILE1';
+    return `${base}.${ext}`;
+  };
+  if (upper.endsWith('.CUBE')) {
+    const f = make83(raw, 'CUBE');
+    return { segments: ['LUMIX', 'LUT', 'LIST1', f], relPath: `LUT/LIST1/${f}`, label: `/LUMIX/LUT/LIST1/${f}` };
+  }
+  if (upper.endsWith('.RAW')) {
+    const f = make83(raw, 'RAW');
+    return { segments: ['LUMIX', 'SHUTTER', f], relPath: `SHUTTER/${f}`, label: `/LUMIX/SHUTTER/${f}` };
+  }
+  throw new Error(`不支持的配套文件类型：${raw}（支持 .cube LUT、.raw 快门音、REID.BIN、FACE.BIN、HUMAN8.VPM、WIFISRV.ELF）`);
+}
+
+// Backup UD_A.BIN, UD_B.BIN, LIST.TXT, CORE.LOG from real SD card into a downloadable ZIP
+export async function backupRealSdConfigAndLogs(rootHandle) {
+  const lumixDir = await getSubDir(rootHandle, 'LUMIX', false);
+  if (!lumixDir) throw new Error('当前 SD 卡不存在 /LUMIX 目录');
+  const modsDir = await getSubDir(lumixDir, 'MODS', false);
+  const files = [];
+  for (const name of ['UD_A.BIN', 'UD_B.BIN', 'CORE.LOG']) {
+    const b = await readFileBytes(lumixDir, name);
+    if (b) files.push({ path: `LUMIX/${name}`, data: b });
+  }
+  if (modsDir) {
+    const listB = await readFileBytes(modsDir, 'LIST.TXT');
+    if (listB) files.push({ path: 'LUMIX/MODS/LIST.TXT', data: listB });
+  }
+  if (!files.length) throw new Error('SD 卡 /LUMIX 目录内暂无可备份的 KV 或日志文件');
+  return { zipBytes: buildZipArchive(files), entries: files.map(f => f.path) };
 }
 
 // ---- Real WebSerial CDC-ACM (04DA:FFFE) Strict-Whitelist Adapter ----
@@ -897,12 +1227,22 @@ export async function connectWebSerialCdc() {
   }
 }
 
+export function detectClientPlatform() {
+  if (typeof navigator === 'undefined') return 'other';
+  const raw = String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '').toLowerCase();
+  if (raw.includes('win')) return 'windows';
+  if (raw.includes('mac')) return 'macos';
+  if (raw.includes('linux') && !raw.includes('android')) return 'linux';
+  return 'other';
+}
+
 export function getBrowserCapabilities() {
   return {
     fsAccess: typeof window !== 'undefined' && 'showDirectoryPicker' in window,
     webSerial: typeof navigator !== 'undefined' && 'serial' in navigator,
     webUsb: typeof navigator !== 'undefined' && 'usb' in navigator,
     isHttps: typeof location !== 'undefined' && location.protocol === 'https:',
+    platform: detectClientPlatform(),
   };
 }
 
@@ -1008,7 +1348,7 @@ export async function connectWifiDevServer(hostInput = '192.168.54.1:8765', toke
     installed = sdInfo.mods.map(m => {
       const stem = String(m.name || '').toUpperCase().replace(/\.LMD$/, '');
       const live = liveById.get(stem);
-      const cat = PLUGIN_CATALOG.find(x => x.id === stem);
+      const cat = getPluginById(stem);
       return {
         id: stem,
         ver: cat?.versions?.[0]?.ver || (live ? '已加载' : 'SD 卡'),
@@ -1302,4 +1642,583 @@ export async function wifiStreamFirmware(baseUrl, token, filename, bytes, onProg
     await wifiFwAbort(baseUrl, token);
     throw err;
   }
+}
+
+// =========================================================================
+// REAL VERIFIED BINARY FETCHER (SAME-ORIGIN ./dist/ + SHA-256 + LMOD CHECK)
+// =========================================================================
+export class BinaryUnavailableError extends Error {
+  constructor(message, { pluginId = '', reason = 'missing' } = {}) {
+    super(message);
+    this.name = 'BinaryUnavailableError';
+    this.pluginId = pluginId;
+    this.reason = reason;
+  }
+}
+
+export async function fetchVerifiedStudioBinary({
+  filename,
+  expectedId = '',
+  distPath = '',
+  downloadUrl = '',
+  expectedSha256 = '',
+  localOverrideBytes = null,
+  expectLmod = true,
+} = {}) {
+  const verifyCandidate = async (bytes, sourceLabel, enforceSha) => {
+    const actualSha = await sha256Hex(bytes);
+    if (enforceSha && expectedSha256 && actualSha !== expectedSha256.toLowerCase()) {
+      throw new Error(`${filename} SHA-256 校验失败（期望 ${expectedSha256.slice(0, 12)}…，实际 ${actualSha.slice(0, 12)}…）`);
+    }
+    let parsed = null;
+    if (expectLmod) {
+      parsed = parseLmod(bytes, filename);
+      if (!parsed.valid || !parsed.header.innerCrcOk) {
+        throw new Error(`${filename} LMOD 二进制头或 CRC32 校验失败`);
+      }
+      if (expectedId && parsed.lmet?.pluginId && parsed.lmet.pluginId.toUpperCase() !== expectedId.toUpperCase()) {
+        throw new Error(`${filename} 内嵌 LMET pluginId (${parsed.lmet.pluginId}) 与目标 ${expectedId} 不符`);
+      }
+    }
+    return {
+      bytes,
+      source: sourceLabel,
+      sha256: actualSha,
+      crc32: hex32(crc32(bytes)),
+      size: bytes.length,
+      parsed,
+    };
+  };
+
+  if (localOverrideBytes instanceof Uint8Array && localOverrideBytes.length > 0) {
+    return verifyCandidate(localOverrideBytes, 'local-file', false);
+  }
+
+  const urls = [];
+  if (distPath) urls.push({ url: `./${distPath.replace(/^\.?\//, '')}`, label: 'pages-dist' });
+  if (downloadUrl) urls.push({ url: downloadUrl, label: 'release-url' });
+
+  let lastErr = null;
+  for (const cand of urls) {
+    try {
+      const resp = await fetch(cand.url, { cache: 'no-store' });
+      if (!resp.ok) {
+        lastErr = new Error(`HTTP ${resp.status} (${cand.url})`);
+        continue;
+      }
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      return await verifyCandidate(bytes, cand.label, Boolean(expectedSha256));
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw new BinaryUnavailableError(
+    distPath || downloadUrl
+      ? `无法获取真实编译二进制 ${filename}（${lastErr?.message || '离线或未部署 dist/'}）。请联网访问 GitHub Pages 或选择本地 .LMD 文件。`
+      : `${filename} 含原厂固件资产，不经由公开网页分发。请通过本地 lumen-build / Release 产物加载该 .LMD 文件后再写入。`,
+    { pluginId: expectedId, reason: distPath || downloadUrl ? 'fetch-failed' : 'stock-asset-local-only' }
+  );
+}
+
+// =========================================================================
+// ZERO-DEPENDENCY PURE-JS PKZIP (STORE) ARCHIVE BUILDER FOR OFFLINE SD BUNDLES
+// =========================================================================
+export function buildZipArchive(entries) {
+  // entries: [{ path: 'LUMIX/LUMEN.LMD', data: Uint8Array }]
+  const now = new Date();
+  const dosTime = ((now.getHours() & 0x1F) << 11) | ((now.getMinutes() & 0x3F) << 5) | ((now.getSeconds() >> 1) & 0x1F);
+  const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7F) << 9) | (((now.getMonth() + 1) & 0x0F) << 5) | (now.getDate() & 0x1F);
+
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const item of entries) {
+    const cleanPath = String(item.path || '').replace(/^\/+/, '').replace(/\\/g, '/');
+    const nameBytes = te.encode(cleanPath);
+    const data = item.data instanceof Uint8Array ? item.data : te.encode(String(item.data ?? ''));
+    const sum = crc32(data);
+
+    // Local file header (30 B + name)
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const ldv = new DataView(lh.buffer);
+    ldv.setUint32(0, 0x04034B50, true);  // local file header signature
+    ldv.setUint16(4, 20, true);          // version needed (2.0)
+    ldv.setUint16(6, 0x0800, true);      // UTF-8 filename flag
+    ldv.setUint16(8, 0, true);           // compression = STORE (0)
+    ldv.setUint16(10, dosTime, true);
+    ldv.setUint16(12, dosDate, true);
+    ldv.setUint32(14, sum, true);
+    ldv.setUint32(18, data.length, true);
+    ldv.setUint32(22, data.length, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    ldv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+
+    // Central directory header (46 B + name)
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(ch.buffer);
+    cdv.setUint32(0, 0x02014B50, true);  // central file header signature
+    cdv.setUint16(4, 20, true);          // version made by
+    cdv.setUint16(6, 20, true);          // version needed
+    cdv.setUint16(8, 0x0800, true);      // UTF-8 flag
+    cdv.setUint16(10, 0, true);          // STORE
+    cdv.setUint16(12, dosTime, true);
+    cdv.setUint16(14, dosDate, true);
+    cdv.setUint32(16, sum, true);
+    cdv.setUint32(20, data.length, true);
+    cdv.setUint32(24, data.length, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint16(30, 0, true);
+    cdv.setUint16(32, 0, true);
+    cdv.setUint16(34, 0, true);
+    cdv.setUint16(36, 0, true);
+    cdv.setUint32(38, 0, true);
+    cdv.setUint32(42, offset, true);
+    ch.set(nameBytes, 46);
+
+    localParts.push(lh, data);
+    centralParts.push(ch);
+    offset += lh.length + data.length;
+  }
+
+  const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054B50, true);
+  edv.setUint16(4, 0, true);
+  edv.setUint16(6, 0, true);
+  edv.setUint16(8, entries.length, true);
+  edv.setUint16(10, entries.length, true);
+  edv.setUint32(12, centralSize, true);
+  edv.setUint32(16, offset, true);
+  edv.setUint16(20, 0, true);
+
+  const totalLen = offset + centralSize + eocd.length;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const part of localParts) { out.set(part, pos); pos += part.length; }
+  for (const part of centralParts) { out.set(part, pos); pos += part.length; }
+  out.set(eocd, pos);
+  return out;
+}
+
+// =========================================================================
+// REAL WEBUSB 04DA:2370 DUAL-BASELINE SIGNATURE UNLOCK (1:1 s5m2_sig_unlock.py)
+// =========================================================================
+// Hardware verified on macOS (docs/05-runtime-hw/27 & tools/recovery/s5m2_sig_unlock.py):
+//   - VID 0x04DA / PID 0x2370 (enter via [Playback] + [AF-ON] power-on ~2s, then plug USB)
+//   - Interface 0: Vendor Class (0xFF / 0xA0 / 0xB0) — no macOS kernel driver conflict
+//   - Doorbell: Control OUT 0x40, bRequest=0x00, wValue=0, wIndex=0 (OUT) / 1 (IN)
+//   - Bulk OUT EP 0x01 (endpointNumber 1), Bulk IN EP 0x81 (endpointNumber 1)
+//   - Strict zero-retry discipline + dual-baseline check + single-address 0x76 whitelist
+export const SVC_VID_PANASONIC = 0x04DA;
+export const SVC_PID_SERVICE = 0x2370;
+export const SVC_PID_NORMAL = 0x2382;
+export const SVC_EEP_SIG_PHYS = 0x40F88801An;
+export const SVC_EEP_SIG_INDEX = 0x07C4400D; // (0x0F88801A / 2)
+export const SVC_RTOS_INSN_PHYS = 0x41D1EE8B4n;
+export const SVC_RTOS_INSN_INDEX = 0x0E8F745A; // (0x1D1EE8B4 / 2)
+export const SVC_RTOS_INSN_EXPECT = new Uint8Array([0xE0, 0x00, 0x00, 0x54]); // V3.7 b.eq
+const SVC_WRITE_ACK_STATUSES = new Set([0x01, 0x36]);
+
+export function svcFrameChecksum(frame) {
+  let s = 0;
+  for (let i = 1; i < 14; i++) s = (s + frame[i]) & 0xFF;
+  return s;
+}
+
+export function buildSvcReadFrame75(index) {
+  if (!Number.isInteger(index) || index < 0 || index > 0xFFFFFFFF) {
+    throw new Error(`0x75 索引越界: ${index}`);
+  }
+  const f = new Uint8Array(16);
+  const dv = new DataView(f.buffer);
+  f[0] = 0x08;
+  f[1] = 0x00;
+  f[2] = 0xFF;
+  f[3] = 0x75;
+  dv.setUint32(4, index >>> 0, true);
+  f[14] = svcFrameChecksum(f);
+  f[15] = 0x00;
+  return f;
+}
+
+export function parseSvcReadReply75(reply) {
+  if (!reply || reply.length !== 16) throw new Error(`0x75 应答长度异常 (${reply?.length ?? 0} != 16)`);
+  if (reply[0] !== 0x08 || reply[1] !== 0x00 || reply[2] !== 0xFF) {
+    throw new Error(`0x75 应答头非法: ${hexBytes(reply, 0, 4)}`);
+  }
+  if (reply[3] !== 0x36) {
+    throw new Error(`0x75 应答状态异常: 0x${reply[3].toString(16).padStart(2, '0')} (期望 0x36)`);
+  }
+  const csum = svcFrameChecksum(reply);
+  if (reply[14] !== csum) {
+    throw new Error(`0x75 应答校验和不符: 0x${reply[14].toString(16)} != 0x${csum.toString(16)}`);
+  }
+  if (reply[15] !== 0x00) {
+    throw new Error(`0x75 应答终结符非 0: 0x${reply[15].toString(16)}`);
+  }
+  return reply[4] | (reply[5] << 8);
+}
+
+export function buildSvcWriteFrame76(index, value) {
+  if (index !== SVC_EEP_SIG_INDEX) {
+    throw new Error(`安全红线拦截：地址 0x${(index >>> 0).toString(16)} 不在单地址白名单 (0x${SVC_EEP_SIG_INDEX.toString(16)})`);
+  }
+  if (value !== 0x0000 && value !== 0x0001) {
+    throw new Error(`安全红线拦截：写入值 0x${(value >>> 0).toString(16)} 非法（仅允许 0x0000 或 0x0001）`);
+  }
+  const f = new Uint8Array(16);
+  const dv = new DataView(f.buffer);
+  f[0] = 0x08;
+  f[1] = 0x00;
+  f[2] = 0xFF;
+  f[3] = 0x76;
+  dv.setUint32(4, index >>> 0, true);
+  dv.setUint32(8, value >>> 0, true);
+  f[14] = svcFrameChecksum(f);
+  f[15] = 0x00;
+  return f;
+}
+
+export function validateSvcWriteAck76(reply) {
+  if (!reply || reply.length !== 16) throw new Error(`0x76 应答长度异常 (${reply?.length ?? 0} != 16)`);
+  if (reply[0] !== 0x08 || reply[1] !== 0x00 || reply[2] !== 0xFF) {
+    throw new Error(`0x76 应答头非法: ${hexBytes(reply, 0, 4)}`);
+  }
+  if (!SVC_WRITE_ACK_STATUSES.has(reply[3])) {
+    throw new Error(`0x76 应答状态异常: 0x${reply[3].toString(16)} (${hexBytes(reply, 0, 16)})`);
+  }
+  const csum = svcFrameChecksum(reply);
+  if (reply[14] !== csum) {
+    throw new Error(`0x76 应答校验和不符: 0x${reply[14].toString(16)} != 0x${csum.toString(16)}`);
+  }
+  if (reply[15] !== 0x00) {
+    throw new Error(`0x76 应答终结符非 0: 0x${reply[15].toString(16)}`);
+  }
+  return reply[3];
+}
+
+async function svcReadHalfStrict(link, index, delayMs, sleepFn) {
+  if (delayMs > 0) await sleepFn(delayMs);
+  const frame = buildSvcReadFrame75(index);
+  await link.ctrl(0);
+  await link.wr(frame);
+  await link.ctrl(1);
+  const kind = await link.rd(1, 200);
+  if (kind.length !== 1 || kind[0] !== 0x08) {
+    throw new Error(`0x75 响应类型字节异常: ${hexBytes(kind, 0, kind.length) || '<empty>'}`);
+  }
+  await link.ctrl(1);
+  const reply = await link.rd(16, 400);
+  return parseSvcReadReply75(reply);
+}
+
+async function svcWriteSigHalfStrict(link, value, delayMs, sleepFn) {
+  const frame = buildSvcWriteFrame76(SVC_EEP_SIG_INDEX, value);
+  if (delayMs > 0) await sleepFn(delayMs);
+  await link.ctrl(0);
+  await link.wr(frame);
+  await link.ctrl(1);
+  const kind = await link.rd(1, 200);
+  if (kind.length !== 1 || kind[0] !== 0x08) {
+    throw new Error(`0x76 响应类型字节异常: ${hexBytes(kind, 0, kind.length) || '<empty>'}`);
+  }
+  await link.ctrl(1);
+  const reply = await link.rd(16, 400);
+  validateSvcWriteAck76(reply);
+  return reply;
+}
+
+export async function runSvcSigUnlockSession(link, {
+  mode = 'check', // 'check' | 'unlock' | 'restore'
+  delayMs = 2,
+  sleepFn = (ms) => new Promise(r => setTimeout(r, ms)),
+  onLog = () => {},
+} = {}) {
+  if (!['check', 'unlock', 'restore'].includes(mode)) {
+    throw new Error(`未知服务模式操作: ${mode}`);
+  }
+
+  // Baseline 1: eep_fix + 0x1801A (0x4_0F88_801A)
+  const cur = await svcReadHalfStrict(link, SVC_EEP_SIG_INDEX, delayMs, sleepFn);
+  onLog(`基线 1 · 0x40F88801A (index 0x07C4400D) = 0x${cur.toString(16).padStart(4, '0').toUpperCase()}`);
+
+  // Baseline 2: V3.7 RTOS code baseline @ 0x4_1D1E_E8B4 == e0 00 00 54 (b.eq)
+  const lo = await svcReadHalfStrict(link, SVC_RTOS_INSN_INDEX, delayMs, sleepFn);
+  const hi = await svcReadHalfStrict(link, SVC_RTOS_INSN_INDEX + 1, delayMs, sleepFn);
+  const insn = new Uint8Array([lo & 0xFF, (lo >> 8) & 0xFF, hi & 0xFF, (hi >> 8) & 0xFF]);
+  const insnHex = hexBytes(insn, 0, 4);
+  const v37Match = insn.every((b, i) => b === SVC_RTOS_INSN_EXPECT[i]);
+  onLog(v37Match
+    ? `基线 2 · V3.7 代码位 0x41D1EE8B4 = ${insnHex} (b.eq 匹配)`
+    : `基线 2 异常 · 0x41D1EE8B4 = ${insnHex}（预期 V3.7 为 e0 00 00 54）`);
+
+  if (mode === 'check') {
+    return {
+      mode,
+      before: cur,
+      after: cur,
+      v37Match,
+      insnHex,
+      unlocked: cur === 0x0001,
+      wrote: false,
+    };
+  }
+
+  if (!v37Match) {
+    throw new Error(`安全拦截：V3.7 RTOS 代码位基线不符（实读 ${insnHex}，期望 e0 00 00 54），拒绝发送 0x76 写入！`);
+  }
+  if (cur !== 0x0000 && cur !== 0x0001) {
+    throw new Error(`安全拦截：0x40F88801A 原值为异常值 0x${cur.toString(16).padStart(4, '0')}（非 0x0000/0x0001），拒绝写入！`);
+  }
+
+  const targetVal = mode === 'restore' ? 0x0000 : 0x0001;
+  if (cur === targetVal) {
+    onLog(`当前值已是 0x${targetVal.toString(16).padStart(4, '0').toUpperCase()}，无需重复写入`);
+    return { mode, before: cur, after: cur, v37Match, insnHex, unlocked: cur === 0x0001, wrote: false };
+  }
+
+  const ack = await svcWriteSigHalfStrict(link, targetVal, delayMs, sleepFn);
+  onLog(`0x76 写入 0x${targetVal.toString(16).padStart(4, '0').toUpperCase()} ACK status=0x${ack[3].toString(16).padStart(2, '0')}`);
+
+  const after = await svcReadHalfStrict(link, SVC_EEP_SIG_INDEX, delayMs, sleepFn);
+  if (after !== targetVal) {
+    throw new Error(`0x75 回读不符：读到 0x${after.toString(16).padStart(4, '0')}，期望 0x${targetVal.toString(16).padStart(4, '0')}`);
+  }
+  onLog(`0x75 回读确认：0x40F88801A = 0x${after.toString(16).padStart(4, '0').toUpperCase()}`);
+  return {
+    mode,
+    before: cur,
+    after,
+    v37Match,
+    insnHex,
+    unlocked: after === 0x0001,
+    wrote: true,
+    ackHex: hexBytes(ack, 0, 16),
+  };
+}
+
+function withUsbTimeout(promise, timeoutMs, label) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} 超时 (${timeoutMs} ms)`)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+export async function runWebUsbSigUnlock({ mode = 'check', onLog = () => {} } = {}) {
+  if (typeof navigator === 'undefined' || !('usb' in navigator)) {
+    throw new Error('当前浏览器不支持 WebUSB API（请在 Windows / macOS / Linux 上使用 Chrome 或 Edge 桌面版）。');
+  }
+  const platform = detectClientPlatform();
+  // Include 04DA:2382 in picker filters so we can give an explicit diagnostic if user forgot [Playback]+[AF-ON]
+  const device = await navigator.usb.requestDevice({
+    filters: [
+      { vendorId: SVC_VID_PANASONIC, productId: SVC_PID_SERVICE },
+      { vendorId: SVC_VID_PANASONIC, productId: SVC_PID_NORMAL },
+    ],
+  });
+
+  if (device.productId === SVC_PID_NORMAL) {
+    throw new Error(
+      '检测到相机处于普通 USB 模式 (04DA:2382)，并非服务模式 (04DA:2370)！\n' +
+      '请先拔掉 USB 线并关机 → 按住 [Playback] + [AF-ON] 开机约 2 秒松手 → 再插 USB 重试。'
+    );
+  }
+
+  let claimed = false;
+  try {
+    await device.open();
+    if (!device.configuration || device.configuration.configurationValue !== 1) {
+      await device.selectConfiguration(1);
+    }
+    const iface0 = device.configuration?.interfaces?.find(x => x.interfaceNumber === 0);
+    const alt0 = iface0?.alternate;
+    if (alt0 && alt0.interfaceClass !== 0xFF) {
+      throw new Error(`接口 0 类型为 0x${alt0.interfaceClass.toString(16)}（期望 Vendor Class 0xFF），已中止以防误连非服务模式设备`);
+    }
+    await device.claimInterface(0);
+    claimed = true;
+    onLog(`已连接 WebUSB 服务模式：${device.productName || 'Panasonic LUMIX'} (04DA:2370 · Vendor Class 0xFF)`);
+
+    const link = {
+      async ctrl(idx) {
+        const res = await withUsbTimeout(
+          device.controlTransferOut({
+            requestType: 'vendor',
+            recipient: 'device',
+            request: 0x00,
+            value: 0,
+            index: idx,
+          }),
+          2000,
+          `USB ctrl(${idx})`
+        );
+        if (res.status !== 'ok') throw new Error(`USB ctrl(${idx}) 状态异常: ${res.status}`);
+      },
+      async wr(data) {
+        const res = await withUsbTimeout(device.transferOut(1, data), 1200, 'USB bulk OUT (0x01)');
+        if (res.status !== 'ok' || res.bytesWritten !== data.length) {
+          throw new Error(`USB OUT 失败: status=${res.status}, written=${res.bytesWritten}/${data.length}`);
+        }
+      },
+      async rd(n, timeoutMs = 400) {
+        const res = await withUsbTimeout(device.transferIn(1, n), timeoutMs, 'USB bulk IN (0x81)');
+        if (res.status !== 'ok' || !res.data) {
+          throw new Error(`USB IN 失败: status=${res.status}`);
+        }
+        return new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+      },
+      async drain() {
+        for (let i = 0; i < 6; i++) {
+          try {
+            await this.ctrl(1);
+            await this.rd(512, 100);
+          } catch {
+            break;
+          }
+        }
+      },
+    };
+
+    await link.drain();
+    return await runSvcSigUnlockSession(link, { mode, delayMs: 2, onLog });
+  } catch (err) {
+    if (err.name === 'SecurityError' || err.name === 'NetworkError' || /Access denied|Unable to claim|LIBUSB_ERROR_ACCESS/i.test(err.message || '')) {
+      if (platform === 'windows') {
+        throw new Error(
+          `Windows 无法独占打开 04DA:2370（${err.message}）。\n` +
+          '请先下载下方「Windows WinUSB 驱动包」运行「双击一键配置WinUSB驱动.bat」，为 04DA:2370 绑定 WinUSB 并写入 DeviceInterfaceGUIDs 后拔插 USB 重试。'
+        );
+      }
+      if (platform === 'linux') {
+        throw new Error(`Linux USB 访问被拒绝（${err.message}）。请下载下方 99-lumen-s5m2.rules 安装到 /etc/udev/rules.d/ 后重新插拔。`);
+      }
+      throw new Error(`无法占用 04DA:2370 接口（${err.message}）。请确认没有其他 Python/libusb 工具占用相机，并重新插拔 USB。`);
+    }
+    throw err;
+  } finally {
+    if (claimed) {
+      try { await device.releaseInterface(0); } catch {}
+    }
+    try { await device.close(); } catch {}
+  }
+}
+
+// Offline 1:1 protocol self-test (mirrors `tools/recovery/s5m2_sig_unlock.py --selftest`)
+export async function runSvcSigUnlockSelftest(onLog = () => {}) {
+  const mkMock = (memInit) => {
+    const mem = new Map(Object.entries(memInit).map(([k, v]) => [Number(k), v]));
+    const q = [];
+    const writes = [];
+    return {
+      mem,
+      writes,
+      async ctrl() {},
+      async wr(frame) {
+        const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+        const op = frame[3];
+        const idx = dv.getUint32(4, true);
+        if (op === 0x75) {
+          const val = mem.get(idx) ?? 0;
+          const rep = new Uint8Array(16);
+          rep.set([0x08, 0x00, 0xFF, 0x36]);
+          new DataView(rep.buffer).setUint16(4, val, true);
+          rep[14] = svcFrameChecksum(rep);
+          q.push(new Uint8Array([0x08]), rep);
+        } else if (op === 0x76) {
+          const val = dv.getUint32(8, true) & 0xFFFF;
+          mem.set(idx, val);
+          writes.push([idx, val]);
+          const rep = new Uint8Array(16);
+          rep.set([0x08, 0x00, 0xFF, 0x01]);
+          rep[14] = svcFrameChecksum(rep);
+          q.push(new Uint8Array([0x08]), rep);
+        }
+      },
+      async rd(n) { return q.shift().subarray(0, n); },
+    };
+  };
+
+  const lo = SVC_RTOS_INSN_EXPECT[0] | (SVC_RTOS_INSN_EXPECT[1] << 8);
+  const hi = SVC_RTOS_INSN_EXPECT[2] | (SVC_RTOS_INSN_EXPECT[3] << 8);
+  const noop = async () => {};
+
+  onLog('[自检 1/4] 模拟 V3.7 正常跳签 (0x0000 -> 0x0001 -> 回读 -> 恢复 0x0000)…');
+  const m1 = mkMock({ [SVC_EEP_SIG_INDEX]: 0x0000, [SVC_RTOS_INSN_INDEX]: lo, [SVC_RTOS_INSN_INDEX + 1]: hi });
+  const r1 = await runSvcSigUnlockSession(m1, { mode: 'unlock', delayMs: 0, sleepFn: noop });
+  const r2 = await runSvcSigUnlockSession(m1, { mode: 'restore', delayMs: 0, sleepFn: noop });
+  if (r1.after !== 1 || r2.after !== 0 || m1.writes.length !== 2) throw new Error('正常跳签/恢复自检失败');
+  onLog('  [OK] 0x76 帧校验和、ACK 验证与 0x75 回读闭环全部通过');
+
+  onLog('[自检 2/4] 异常原值拦截 (0x40F88801A = 0xBEEF，须零写入拦截)…');
+  const m2 = mkMock({ [SVC_EEP_SIG_INDEX]: 0xBEEF, [SVC_RTOS_INSN_INDEX]: lo, [SVC_RTOS_INSN_INDEX + 1]: hi });
+  let blocked2 = false;
+  try { await runSvcSigUnlockSession(m2, { mode: 'unlock', delayMs: 0, sleepFn: noop }); } catch { blocked2 = true; }
+  if (!blocked2 || m2.writes.length !== 0) throw new Error('异常原值拦截自检失败');
+  onLog('  [OK] 已拦截异常原值，0x76 写入次数 = 0');
+
+  onLog('[自检 3/4] 跨固件版本拦截 (0x41D1EE8B4 != b.eq，须零写入拦截)…');
+  const m3 = mkMock({ [SVC_EEP_SIG_INDEX]: 0x0000, [SVC_RTOS_INSN_INDEX]: 0x1234, [SVC_RTOS_INSN_INDEX + 1]: 0x5678 });
+  let blocked3 = false;
+  try { await runSvcSigUnlockSession(m3, { mode: 'unlock', delayMs: 0, sleepFn: noop }); } catch { blocked3 = true; }
+  if (!blocked3 || m3.writes.length !== 0) throw new Error('V3.7 基线拦截自检失败');
+  onLog('  [OK] 已拦截非 V3.7 固件，0x76 写入次数 = 0');
+
+  onLog('[自检 4/4] 非白名单地址拦截 (拒绝向 0x07C4400E 构造 0x76 帧)…');
+  let blocked4 = false;
+  try { buildSvcWriteFrame76(SVC_EEP_SIG_INDEX + 1, 1); } catch { blocked4 = true; }
+  if (!blocked4) throw new Error('单地址白名单自检失败');
+  onLog('  [OK] 单地址白名单硬门控正常 · 全部 4/4 协议自检 PASS');
+
+  return { ok: true, passed: 4, total: 4 };
+}
+
+// =========================================================================
+// WINDOWS WINUSB / CDC DRIVER KIT & LINUX UDEV PACKAGER
+// =========================================================================
+export const ZADIG_OFFICIAL_URL = 'https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe';
+export const ZADIG_HOMEPAGE_URL = 'https://zadig.akeo.ie/';
+
+export const DRIVER_KIT_MANIFEST = [
+  { src: 'drivers/README-驱动安装说明.txt',             zipPath: 'Lumen-S5M2-WinUSB-Driver/README-驱动安装说明.txt',             crlf: true,  bom: false },
+  { src: 'drivers/windows/双击一键配置WinUSB驱动.bat',  zipPath: 'Lumen-S5M2-WinUSB-Driver/windows/双击一键配置WinUSB驱动.bat',  crlf: true,  bom: false },
+  { src: 'drivers/windows/检查USB驱动状态.bat',          zipPath: 'Lumen-S5M2-WinUSB-Driver/windows/检查USB驱动状态.bat',          crlf: true,  bom: false },
+  { src: 'drivers/windows/卸载恢复默认驱动.bat',         zipPath: 'Lumen-S5M2-WinUSB-Driver/windows/卸载恢复默认驱动.bat',         crlf: true,  bom: false },
+  { src: 'drivers/windows/Install-Lumen-WinUSB.ps1',    zipPath: 'Lumen-S5M2-WinUSB-Driver/windows/Install-Lumen-WinUSB.ps1',    crlf: true,  bom: true  },
+  { src: 'drivers/windows/Uninstall-Lumen-WinUSB.ps1',  zipPath: 'Lumen-S5M2-WinUSB-Driver/windows/Uninstall-Lumen-WinUSB.ps1',  crlf: true,  bom: true  },
+  { src: 'drivers/windows/lumen_s5m2_winusb.inf',       zipPath: 'Lumen-S5M2-WinUSB-Driver/windows/lumen_s5m2_winusb.inf',       crlf: true,  bom: false },
+  { src: 'drivers/windows/lumen_s5m2_cdc.inf',          zipPath: 'Lumen-S5M2-WinUSB-Driver/windows/lumen_s5m2_cdc.inf',          crlf: true,  bom: false },
+  { src: 'drivers/linux/99-lumen-s5m2.rules',           zipPath: 'Lumen-S5M2-WinUSB-Driver/linux/99-lumen-s5m2.rules',           crlf: false, bom: false },
+];
+
+export function normalizeDriverTextBytes(text, { crlf = false, bom = false } = {}) {
+  const clean = String(text || '').replace(/^\uFEFF/, '');
+  const normalized = crlf ? clean.replace(/\r?\n/g, '\r\n') : clean.replace(/\r\n/g, '\n');
+  const body = te.encode(normalized);
+  if (!bom) return body;
+  const out = new Uint8Array(3 + body.length);
+  out[0] = 0xEF; out[1] = 0xBB; out[2] = 0xBF;
+  out.set(body, 3);
+  return out;
+}
+
+export async function buildDriverKitZip({ fetchText } = {}) {
+  const loader = fetchText || (async (relPath) => {
+    const resp = await fetch(`./${relPath}`, { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`拉取驱动文件失败 HTTP ${resp.status}: ${relPath}`);
+    return resp.text();
+  });
+  const entries = [];
+  for (const item of DRIVER_KIT_MANIFEST) {
+    const txt = await loader(item.src);
+    entries.push({
+      path: item.zipPath,
+      data: normalizeDriverTextBytes(txt, { crlf: item.crlf, bom: item.bom }),
+    });
+  }
+  return buildZipArchive(entries);
 }

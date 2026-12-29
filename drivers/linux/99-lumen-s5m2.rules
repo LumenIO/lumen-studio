@@ -1,0 +1,11 @@
+# Lumen Studio — Linux udev rules for Panasonic LUMIX S5M2 WebUSB & WebSerial
+# Install:
+#   sudo cp 99-lumen-s5m2.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# USB Service Mode (04DA:2370 — [Playback] + [AF-ON] power-on, WebUSB dual-baseline unlock)
+SUBSYSTEM=="usb", ATTR{idVendor}=="04da", ATTR{idProduct}=="2370", MODE="0666", TAG+="uaccess"
+
+# USB CDC-ACM Serial (04DA:FFFE — USBCDC.LMD, WebSerial Lyre / RAM hot-push)
+SUBSYSTEM=="usb", ATTR{idVendor}=="04da", ATTR{idProduct}=="fffe", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="04da", ATTRS{idProduct}=="fffe", MODE="0666", TAG+="uaccess"

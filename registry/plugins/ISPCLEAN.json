@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "quality",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 40,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": true,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -14,7 +18,13 @@
   "title_zh": "ISP 画质净化与 6K 时限解除",
   "title_en": "ISP Clean & Recording Limit",
   "summary": "30 处 ISP 降噪/锐化站点可视化调节（Safe B1 等预设），并独立控制 5.9K/6K 30 分钟录制时限解除。",
-  "menu_path": "Lumen → 画质；拍摄 → 解除 6K 时限",
+  "menu_path": "Lumen → 画质 → 画质净化；拍摄 → 解除 6K 时限",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/isp_clean"
+  "path": "plugins/isp_clean",
+  "size": 14444,
+  "crc32": "1b13e2a9",
+  "sha256": "61f886cf9617d138b58526c578c7da65cf588ab9e4a5601a58ce441d3c184937",
+  "git_commit": "80c572f",
+  "dist_path": "dist/ISPCLEAN.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/ISPCLEAN.LMD"
 }

@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "shoot",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 40,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": true,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -18,5 +22,11 @@
   "summary": "从 /LUMIX/SHUTTER/ 加载 48 kHz 16-bit 无头 PCM (.RAW) 替换电子快门音，支持机内即时试听，关机自动还原。",
   "menu_path": "Lumen → 拍摄 → 自定义快门声",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/shutter_sound"
+  "path": "plugins/shutter_sound",
+  "size": 6872,
+  "crc32": "d5f0f030",
+  "sha256": "86c7bc7fe1391ab841822abfd019e8b9188117f448fa531255f051086d37d09e",
+  "git_commit": "80c572f",
+  "dist_path": "dist/SHUTTER.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/SHUTTER.LMD"
 }

@@ -5,8 +5,12 @@
   "verify_tier": "qemu_verified",
   "category": "af",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 47,
   "default_off": true,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": false,
   "requires": [],
   "conflicts": [
     "REIDSTK"
@@ -24,5 +28,11 @@
   "summary": "支持摇杆/触屏选人与常驻人脸库（可选配 FACE.BIN 与 CPU3 算力 WIFISRV.ELF）；与 REIDSTK 共享 VIP 队列，运行期自动互斥。",
   "menu_path": "Lumen → 拍摄 → 人物重识别 / 人脸库",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/reid_plus"
+  "path": "plugins/reid_plus",
+  "size": 60836,
+  "crc32": "27b5c276",
+  "sha256": "9a3f4be2d1161aebf059978a7925fab0b3b1ab947b8b51be63602ead5c1715f3",
+  "git_commit": "80c572f",
+  "dist_path": "dist/REIDPLUS.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/REIDPLUS.LMD"
 }

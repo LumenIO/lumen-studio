@@ -92,20 +92,23 @@ export const CATEGORIES = [
 // Known LumenCore (LUMEN.LMD / legacy S5M2DK.LMD) releases for version matching & fingerprinting
 export const CORE_RELEASES = [
   {
-    id: 'core-v0.2.6-abi15',
+    id: 'core-v0.3.0-abi15',
     version: '0.2.6',
+    tag: 'v0.3.0-rc1',
     abiVer: 15,
     filename: 'LUMEN.LMD',
     targetFw: '0x0374',
-    size: 138496,
-    crc32: 'e7c21b94',
-    sha256: 'a94d8f21e6c04b11c8a53d91b74e2058a41e82d93017f6a20b5e4c73d8112f04',
-    commit: 'f82c41e',
+    size: 199768,
+    crc32: 'e5f19eac',
+    sha256: '',
+    distPath: 'dist/LUMEN.LMD',
+    downloadUrl: 'https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LUMEN.LMD',
+    commit: '80c572f',
     verifyTier: 'hw_verified',
-    releasedAt: '2026-12-25',
+    releasedAt: '2026-12-29',
     hasLmet: true,
-    highlights: 'ABI v15 融合底座：S5SY 动态池、六套统一主题与 THM1 实时同步、触控支持、Mid-Hook、自由快捷键、Lyre 调试与 RAM 热推',
-    features: ['S5SY 动态池', '六套主题 / THM1', '触控交互', 'Mid-Hook', 'Lyre v1 热推'],
+    highlights: 'ABI v15 融合底座：S5SY 动态池、六套主题与 THM1 同步、触控交互、CNTVCT 开机耗时分析与延迟 CORE.LOG、Wi-Fi STA/AP 无线切换、全屏进度条与强类型服务契约',
+    features: ['S5SY 动态池', '六套主题 / THM1', 'Wi-Fi STA/AP', 'CNTVCT 开机分析', '强类型服务契约'],
   },
   {
     id: 'core-v0.2.5-abi12',
@@ -731,6 +734,56 @@ export const PLUGIN_CATALOG = [
     ],
   },
   {
+    id: 'RAMDUMP',
+    filename: 'RAMDUMP.LMD',
+    nameZh: '系统只读诊断转储（DRAM/NAND/BootROM）',
+    nameEn: 'System Read-Only Diagnostic Dump',
+    category: 'extensions',
+    role: 'plugin',
+    assetTier: 'pure_source',
+    loadPriority: 54,
+    menuPath: 'Lumen → 扩展 → 系统诊断转储',
+    summary: '纯 L3 只读系统诊断归档，支持 8 种模式（16M–8G DRAM、物理/逻辑/校准 NAND 与 BootROM/SRAM），含卡槽切换、全屏进度条、CRC32 清单与 RAMDLOG 诊断日志。',
+    requires: [],
+    conflicts: [],
+    auxFiles: [],
+    fwReqs: [],
+    guardedSetting: false,
+    lockedIfDep: false,
+    hotpushSafe: false,
+    defaultDisabled: false,
+    verifyTier: 'hw_verified',
+    optionalPlugin: true,
+    versions: [
+      { ver: '1.1.0', minAbi: 11, maxAbi: 0, size: 19788, bss: 16384, crc32: '00000000', commit: '80c572f', notes: '真机已验证，支持 8 模式只读转储与全屏进度条', hasLmet: true },
+    ],
+  },
+  {
+    id: 'SDBENCH',
+    filename: 'SDBENCH.LMD',
+    nameZh: 'SD 卡持续读写与延迟基准测试',
+    nameEn: 'SD Card Sustained Speed & Latency Benchmark',
+    category: 'extensions',
+    role: 'plugin',
+    assetTier: 'pure_source',
+    loadPriority: 56,
+    menuPath: 'Lumen → 扩展 → SD 卡速基准',
+    summary: '纯 L3 机内 SD 卡持续写入/回读与最坏块延迟基准测试，支持 16M/64M/256M 持续读写及 64K–4M 分块扫描、全量 CRC32 回读校验、录影等级评估与 SDBENCH.TXT 报告输出。',
+    requires: [],
+    conflicts: [],
+    auxFiles: [],
+    fwReqs: [],
+    guardedSetting: false,
+    lockedIfDep: false,
+    hotpushSafe: false,
+    defaultDisabled: false,
+    verifyTier: 'qemu_verified',
+    optionalPlugin: true,
+    versions: [
+      { ver: '1.0.0', minAbi: 15, maxAbi: 0, size: 16900, bss: 4096, crc32: '00000000', commit: '80c572f', notes: 'QEMU 已验证：4 档卡速/最坏块延迟基准 + CRC32 回读 + 录影等级评估', hasLmet: true },
+    ],
+  },
+  {
     id: 'LCK_SVC',
     filename: 'LCK_SVC.LMD',
     nameZh: '双核 Linux LNX5 跨核桥接服务',
@@ -1108,5 +1161,163 @@ for (const [id, ext] of Object.entries(EXTRACTED_PLUGIN_HOOKS)) {
   if (!existingIds.has(id) && ext?.lmet) {
     PLUGIN_CATALOG.push(buildCatalogEntryFromLmet(ext.lmet, ext));
     existingIds.add(id);
+  }
+}
+
+// ---- Dynamic Registry & CI Sync Hydration (`registry/index.json` + `registry/studio_sync.json`) ----
+let studioSyncState = {
+  loaded: false,
+  source_repo: 'https://github.com/LumenIO/lumen',
+  source_tag: null,
+  lumen_branch: 'main',
+  lumen_commit: '',
+  lumen_commit_short: CORE_RELEASES[0]?.commit || '—',
+  lumen_commit_date: CORE_RELEASES[0]?.releasedAt || '',
+  lumen_commit_subject: '',
+  release_repo: 'LumenIO/lumen-studio',
+  release_tag: 'lumen-builds',
+  ci_run_url: null,
+  stats: null,
+  core_binary: null,
+  wifisrv_binary: null,
+  recent_commits: [],
+  public_releases: [],
+};
+
+export function getStudioSync() {
+  return studioSyncState;
+}
+
+export function getPluginById(id) {
+  const key = String(id || '').toUpperCase();
+  return PLUGIN_CATALOG.find(p => p.id === key) || null;
+}
+
+export function applyStudioRegistryData(indexDoc, syncDoc) {
+  if (indexDoc && Array.isArray(indexDoc.plugins)) {
+    const byId = new Map(PLUGIN_CATALOG.map(p => [p.id, p]));
+    for (const reg of indexDoc.plugins) {
+      const id = String(reg.plugin_id || '').toUpperCase();
+      if (!id) continue;
+      let entry = byId.get(id);
+      if (!entry) {
+        entry = {
+          id,
+          filename: `${id}.LMD`,
+          nameZh: reg.title_zh || reg.title_en || id,
+          nameEn: reg.title_en || id,
+          category: reg.category || 'extensions',
+          role: reg.role || 'plugin',
+          assetTier: reg.asset_tier || 'pure_source',
+          loadPriority: reg.load_priority ?? 40,
+          menuPath: reg.menu_path || '无独立菜单',
+          summary: reg.summary || '',
+          requires: Array.isArray(reg.requires) ? [...reg.requires] : [],
+          conflicts: Array.isArray(reg.conflicts) ? [...reg.conflicts] : [],
+          auxFiles: Array.isArray(reg.aux_files) ? [...reg.aux_files] : [],
+          fwReqs: Array.isArray(reg.fw_reqs) ? [...reg.fw_reqs] : [],
+          guardedSetting: Boolean(reg.guarded_setting),
+          lockedIfDep: Boolean(reg.locked_if_dep),
+          hotpushSafe: Boolean(reg.hotpush_safe),
+          defaultDisabled: Boolean(reg.default_off),
+          verifyTier: reg.verify_tier || 'experimental',
+          optionalPlugin: reg.bundle === 'optional',
+          repo: reg.repo || 'https://github.com/LumenIO/lumen',
+          repoPath: reg.path || '',
+          versions: [{
+            ver: reg.version || '1.0.0',
+            minAbi: reg.core_abi_min ?? 11,
+            maxAbi: reg.core_abi_max ?? 0,
+            size: reg.size || 0,
+            bss: 0,
+            crc32: reg.crc32 || '00000000',
+            sha256: reg.sha256 || '',
+            distPath: reg.dist_path || '',
+            downloadUrl: reg.download_url || '',
+            commit: reg.git_commit || '—',
+            notes: reg.summary || '',
+            hasLmet: true,
+          }],
+        };
+        PLUGIN_CATALOG.push(entry);
+        byId.set(id, entry);
+      } else {
+        if (reg.title_zh) entry.nameZh = reg.title_zh;
+        if (reg.title_en) entry.nameEn = reg.title_en;
+        if (reg.summary) entry.summary = reg.summary;
+        if (reg.category) entry.category = reg.category;
+        if (reg.role) entry.role = reg.role;
+        if (reg.asset_tier) entry.assetTier = reg.asset_tier;
+        if (typeof reg.load_priority === 'number') entry.loadPriority = reg.load_priority;
+        if (reg.menu_path) entry.menuPath = reg.menu_path;
+        if (Array.isArray(reg.requires)) entry.requires = [...reg.requires];
+        if (Array.isArray(reg.conflicts)) entry.conflicts = [...reg.conflicts];
+        if (Array.isArray(reg.aux_files)) entry.auxFiles = [...reg.aux_files];
+        if (Array.isArray(reg.fw_reqs)) entry.fwReqs = [...reg.fw_reqs];
+        if (reg.verify_tier) entry.verifyTier = reg.verify_tier;
+        if (typeof reg.guarded_setting === 'boolean') entry.guardedSetting = reg.guarded_setting;
+        if (typeof reg.locked_if_dep === 'boolean') entry.lockedIfDep = reg.locked_if_dep;
+        if (typeof reg.hotpush_safe === 'boolean') entry.hotpushSafe = reg.hotpush_safe;
+        if (typeof reg.default_off === 'boolean') entry.defaultDisabled = reg.default_off;
+        entry.optionalPlugin = reg.bundle === 'optional';
+        entry.repo = reg.repo || entry.repo || 'https://github.com/LumenIO/lumen';
+        entry.repoPath = reg.path || entry.repoPath || '';
+        const v0 = entry.versions?.[0];
+        if (v0) {
+          if (reg.version) v0.ver = reg.version;
+          if (typeof reg.core_abi_min === 'number') v0.minAbi = reg.core_abi_min;
+          if (typeof reg.core_abi_max === 'number') v0.maxAbi = reg.core_abi_max;
+          if (reg.size) v0.size = reg.size;
+          if (reg.crc32) v0.crc32 = reg.crc32;
+          if (reg.sha256) v0.sha256 = reg.sha256;
+          if (reg.git_commit) v0.commit = reg.git_commit;
+          v0.distPath = reg.dist_path || '';
+          v0.downloadUrl = reg.download_url || '';
+        }
+      }
+      entry.distPath = reg.dist_path || '';
+      entry.downloadUrl = reg.download_url || '';
+      entry.sha256 = reg.sha256 || '';
+      entry.isCommunity = Boolean(reg.repo && reg.repo !== 'https://github.com/LumenIO/lumen');
+    }
+    PLUGIN_CATALOG.sort((a, b) => (a.loadPriority - b.loadPriority) || a.id.localeCompare(b.id));
+  }
+
+  if (syncDoc && typeof syncDoc === 'object') {
+    studioSyncState = {
+      ...studioSyncState,
+      ...syncDoc,
+      loaded: true,
+    };
+    if (syncDoc.core_binary && CORE_RELEASES.length > 0) {
+      const cb = syncDoc.core_binary;
+      const latest = CORE_RELEASES[0];
+      latest.version = cb.version || latest.version;
+      latest.tag = syncDoc.source_tag || latest.tag;
+      latest.abiVer = cb.abi_ver || latest.abiVer;
+      latest.size = cb.size || latest.size;
+      latest.crc32 = cb.crc32 || latest.crc32;
+      latest.sha256 = cb.sha256 || latest.sha256;
+      latest.commit = cb.git_commit || syncDoc.lumen_commit_short || latest.commit;
+      latest.distPath = cb.dist_path || latest.distPath || '';
+      latest.downloadUrl = cb.download_url || latest.downloadUrl || '';
+      if (cb.summary) latest.highlights = cb.summary;
+      if (syncDoc.lumen_commit_date) latest.releasedAt = syncDoc.lumen_commit_date.slice(0, 10);
+    }
+  }
+  return { catalogCount: PLUGIN_CATALOG.length, sync: studioSyncState };
+}
+
+export async function loadStudioRegistryData() {
+  try {
+    const [idxResp, syncResp] = await Promise.all([
+      fetch('./registry/index.json', { cache: 'no-store' }).catch(() => null),
+      fetch('./registry/studio_sync.json', { cache: 'no-store' }).catch(() => null),
+    ]);
+    const idxDoc = idxResp && idxResp.ok ? await idxResp.json() : null;
+    const syncDoc = syncResp && syncResp.ok ? await syncResp.json() : null;
+    return applyStudioRegistryData(idxDoc, syncDoc);
+  } catch {
+    return { catalogCount: PLUGIN_CATALOG.length, sync: studioSyncState };
   }
 }

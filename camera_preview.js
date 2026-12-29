@@ -370,6 +370,16 @@ function renderDesignRow(row, idx, { interactive = false, compact = false, isTop
     `;
   }
 
+  if (row.type === 'progress') {
+    return `
+      <div class="lm-row info${newCls}">
+        ${lmIcon(row.icon)}
+        <span class="lm-caption">${lmWord(row.label)}${!compact && row.note ? lmWord(row.note) : ''}</span>
+        <span class="lm-value">${row.value ? lmWord(row.value) : lmWord('就绪')}</span>
+      </div>
+    `;
+  }
+
   // Read-only info row
   return `
     <div class="lm-row info${newCls}">
@@ -532,20 +542,44 @@ export function buildActiveLumenMenu(enabledIds, {
       _coreBuiltin: true,
     },
     {
-      type: 'info',
+      type: 'subpage',
       icon: 'protect',
+      title: isZh ? '受保护设置' : 'Guarded Settings',
       label: isZh ? '受保护设置' : 'Guarded Settings',
-      value: isZh ? '关机自动回退' : 'PRE_FLUSH Safe',
+      summary: isZh ? '自动同步' : 'Auto sync',
+      subKey: 'CORE:guard',
       _coreBuiltin: true,
     },
     {
-      type: 'info',
+      type: 'subpage',
       icon: 'pulse',
-      label: isZh ? '运行状态与诊断' : 'Runtime Status',
-      value: 'Core ABI v15',
+      title: isZh ? '运行状态与诊断' : 'Runtime & diagnostics',
+      label: isZh ? '运行状态与诊断' : 'Runtime & diagnostics',
+      summary: 'ABI v15',
+      subKey: 'CORE:status',
+      _coreBuiltin: true,
+    },
+    {
+      type: 'subpage',
+      icon: 'link',
+      title: isZh ? 'Wi-Fi 调试服务' : 'Wi-Fi DevServer',
+      label: isZh ? 'Wi-Fi 调试服务' : 'Wi-Fi DevServer',
+      summary: overrides['CORE:wifi:mode'] === 0 ? 'STA' : 'AP 192.168.54.1',
+      subKey: 'CORE:wifi',
       _coreBuiltin: true,
     },
   );
+
+  const guardedList = [];
+  for (const id of enabledIds) {
+    const d = getPluginHookDescriptor(id);
+    for (const g of (d?.guardedSettings || [])) {
+      guardedList.push({ pluginId: id, ...g });
+    }
+  }
+
+  const wifiModeIdx = typeof overrides['CORE:wifi:mode'] === 'number' ? overrides['CORE:wifi:mode'] : 1;
+  const wifiOn = overrides['CORE:wifi:on'] !== undefined ? Boolean(overrides['CORE:wifi:on']) : true;
 
   subpages['CORE:mgr'] = {
     pluginId: 'LUMEN',
@@ -564,6 +598,85 @@ export function buildActiveLumenMenu(enabledIds, {
     }),
     reset: null,
     provenance: 'LUMEN.LMD Core ABI v15 Built-in',
+  };
+
+  subpages['CORE:guard'] = {
+    pluginId: 'LUMEN',
+    cat: 'extensions',
+    title: isZh ? '受保护设置' : 'Guarded Settings',
+    rows: [
+      {
+        type: 'info',
+        icon: 'protect',
+        label: isZh ? 'PRE_FLUSH 关机回退' : 'PRE_FLUSH Revert',
+        value: isZh ? '零 SD I/O 安全回写' : 'Zero SD I/O Safe',
+        note: isZh ? '拔卡开机自动恢复原厂默认，不残留 EEPROM 脏位' : 'Cardless boot always restores stock defaults',
+        _plugin: 'LUMEN',
+      },
+      ...guardedList.slice(0, 8).map(g => ({
+        type: 'info',
+        icon: 'check',
+        label: `${g.pluginId} · ${g.kvKey}`,
+        value: g.eepVa,
+        note: '',
+        _plugin: g.pluginId,
+      })),
+    ],
+    reset: null,
+    provenance: 'LUMEN.LMD Guarded-Setting v6',
+  };
+
+  subpages['CORE:status'] = {
+    pluginId: 'LUMEN',
+    cat: 'extensions',
+    title: isZh ? '运行状态与诊断' : 'Runtime & diagnostics',
+    rows: [
+      { type: 'info', icon: 'chip',  label: 'Core ABI', value: 'v15 · S5SY Dynamic', _plugin: 'LUMEN' },
+      { type: 'info', icon: 'card',  label: isZh ? '已加载模块' : 'Loaded modules', value: `${enabledIds.length} active`, _plugin: 'LUMEN' },
+      { type: 'info', icon: 'timer', label: isZh ? 'CNTVCT 开机分析' : 'CNTVCT Boot Profiler', value: isZh ? '延迟 CORE.LOG 落盘' : 'Deferred CORE.LOG', _plugin: 'LUMEN' },
+      { type: 'info', icon: 'protect', label: isZh ? '服务契约' : 'Service Contracts', value: 'service_register_ex / refcount', _plugin: 'LUMEN' },
+    ],
+    reset: null,
+    provenance: 'LUMEN.LMD Core ABI v15 Diagnostics',
+  };
+
+  subpages['CORE:wifi'] = {
+    pluginId: 'LUMEN',
+    cat: 'extensions',
+    title: isZh ? 'Wi-Fi 调试服务' : 'Wi-Fi DevServer',
+    rows: [
+      {
+        type: 'toggle',
+        icon: 'power',
+        label: isZh ? '启用 Wi-Fi 服务' : 'Enable Wi-Fi Service',
+        note: isZh ? '5 分钟无操作自动关闭省电' : 'Auto-off after 5 min idle',
+        on: wifiOn,
+        value: wifiOn ? (isZh ? '开' : 'ON') : (isZh ? '关' : 'OFF'),
+        overrideKey: 'CORE:wifi:on',
+        _plugin: 'LUMEN',
+      },
+      {
+        type: 'segments',
+        layout: 'wide',
+        icon: 'link',
+        label: isZh ? '网络模式' : 'Network Mode',
+        options: isZh ? ['连接 Wi-Fi (STA)', '相机热点 (AP)'] : ['Wi-Fi (STA)', 'Hotspot (AP)'],
+        currentOption: wifiModeIdx,
+        value: wifiModeIdx === 0 ? 'STA' : 'AP',
+        overrideKey: 'CORE:wifi:mode',
+        _plugin: 'LUMEN',
+      },
+      {
+        type: 'info',
+        icon: 'display',
+        label: isZh ? '访问地址' : 'Web / API',
+        value: wifiModeIdx === 0 ? 'DHCP (LAN:8765)' : '192.168.54.1:8765',
+        note: isZh ? '切换不断开 HTTP 与 LNX5' : 'Keeps HTTP & LNX5 running',
+        _plugin: 'LUMEN',
+      },
+    ],
+    reset: null,
+    provenance: 'LUMEN.LMD + WIFISRV.ELF STA/AP Radio',
   };
 
   return { byCat, subpages, catHeading, catReset };

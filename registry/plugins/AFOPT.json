@@ -5,8 +5,12 @@
   "verify_tier": "qemu_verified",
   "category": "af",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 60,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": true,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -16,5 +20,11 @@
   "summary": "相位对焦优先抑制 DFD 抽风、提升镜头马达跟手响应与 Z 轴迎面预判；自动识别 af65_active 与 aifocus_link 协同避让。",
   "menu_path": "Lumen → 拍摄 → 相位追焦与马达",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/af_opt"
+  "path": "plugins/af_opt",
+  "size": 12732,
+  "crc32": "e5e15428",
+  "sha256": "d07609496c4df17fae80531d9b05e38af1e06f0319571be9dbadb30fc1e471f3",
+  "git_commit": "80c572f",
+  "dist_path": "dist/AFOPT.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/AFOPT.LMD"
 }

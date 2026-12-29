@@ -5,8 +5,12 @@
   "verify_tier": "qemu_verified",
   "category": "extensions",
   "asset_tier": "system_service",
+  "role": "plugin",
   "load_priority": 52,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": false,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [
@@ -19,5 +23,11 @@
   "menu_path": "Lumen → 扩展 → USB 调试与热推",
   "repo": "https://github.com/LumenIO/lumen",
   "path": "plugins/usb_cdc",
-  "bundle": "optional"
+  "bundle": "optional",
+  "size": 3504,
+  "crc32": "8ecdcca0",
+  "sha256": "8dbfa00c927fa4801b431bc784e008313b5f22aa84ba6c02ca7be66d2681fbf4",
+  "git_commit": "80c572f",
+  "dist_path": "dist/USBCDC.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/USBCDC.LMD"
 }

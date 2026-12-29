@@ -5,8 +5,12 @@
   "verify_tier": "experimental",
   "category": "shoot",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 35,
   "default_off": false,
+  "guarded_setting": true,
+  "locked_if_dep": false,
+  "hotpush_safe": false,
   "requires": [
     "LITE60"
   ],
@@ -20,5 +24,11 @@
   "summary": "开放 422 与 422 HQ 共 42 档编码选项；FHD 可直录 SD 卡，更高分辨率自动检查并要求开启原生 USB-SSD 外录。",
   "menu_path": "原厂菜单 → 录制文件格式 → Apple ProRes",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/prores"
+  "path": "plugins/prores",
+  "size": 7920,
+  "crc32": "f138c37e",
+  "sha256": "23e46060932cbd2e4f9c90f45d70f7557ce8a891f6729fc5ec9dd399328fa2ac",
+  "git_commit": "80c572f",
+  "dist_path": "dist/PRORES.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PRORES.LMD"
 }

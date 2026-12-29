@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "shoot",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 40,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": true,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -16,5 +20,11 @@
   "summary": "手动闪光灯机械快门连拍提速至实测 7.30 fps（14 ms 帘幕下限、快通道、同步复用），提供取景 120Hz 升频与连拍帧率 HUD。",
   "menu_path": "Lumen → 拍摄 → 闪光提速；显示 → 连拍帧率",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/flash_fast"
+  "path": "plugins/flash_fast",
+  "size": 14992,
+  "crc32": "93ffdc33",
+  "sha256": "ff3396c898574f6f0c2b42d33cf8f6c9d04327fc69c034665da9db911cf0747c",
+  "git_commit": "80c572f",
+  "dist_path": "dist/FLSHFST.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/FLSHFST.LMD"
 }

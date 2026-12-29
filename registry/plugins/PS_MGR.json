@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "service",
   "asset_tier": "system_service",
+  "role": "service",
   "load_priority": 10,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": true,
+  "hotpush_safe": false,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -16,5 +20,11 @@
   "summary": "统一管理照片格调自定义槽位、Path B 3D LUT 独立缓存键与子插件热重载绑定；CineLike A2 与 ARRI LogC3 须在其后加载。",
   "menu_path": "无独立菜单（底层共享服务）",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/photo_style_mgr"
+  "path": "plugins/photo_style_mgr",
+  "size": 30892,
+  "crc32": "8926e82d",
+  "sha256": "578b275aae098f4ad63c372d2882f095c722965bcb8ae1947fdccebee4804548",
+  "git_commit": "80c572f",
+  "dist_path": "dist/PS_MGR.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/PS_MGR.LMD"
 }

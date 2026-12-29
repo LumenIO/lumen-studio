@@ -5,8 +5,12 @@
   "verify_tier": "hw_verified",
   "category": "extensions",
   "asset_tier": "system_service",
+  "role": "plugin",
   "load_priority": 40,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": false,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -16,5 +20,11 @@
   "summary": "通过 sd.session.v1 独占会话清空双槽素材，同时动态识别 active_drive 自动备份并原样还原当前启动卡的 /LUMIX 目录。",
   "menu_path": "Lumen → 扩展 → 双卡安全格式化",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/dual_format"
+  "path": "plugins/dual_format",
+  "size": 10384,
+  "crc32": "82058528",
+  "sha256": "bee689878ba015c71bc9842f9fc47a829c720e5ca1da5b7929b011f74d3ae84e",
+  "git_commit": "80c572f",
+  "dist_path": "dist/DUALFMT.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/DUALFMT.LMD"
 }

@@ -5,8 +5,12 @@
   "verify_tier": "experimental",
   "category": "shoot",
   "asset_tier": "pure_source",
+  "role": "plugin",
   "load_priority": 55,
   "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": false,
   "requires": [],
   "conflicts": [],
   "fw_reqs": [],
@@ -16,5 +20,11 @@
   "summary": "零常驻钩子设计，仅在关机 PRE_FLUSH 阶段调用原厂 shutter_manager_close 闭合快门帘以在换镜头时防尘（首次安装默认关闭）。",
   "menu_path": "Lumen → 拍摄 → 关机合幕防尘",
   "repo": "https://github.com/LumenIO/lumen",
-  "path": "plugins/shutter_close"
+  "path": "plugins/shutter_close",
+  "size": 4592,
+  "crc32": "75528a33",
+  "sha256": "64c7696fda5feef9d6d1987161172db974285eab73fb57711185aea020c0c7d4",
+  "git_commit": "80c572f",
+  "dist_path": "dist/MSHUT.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/MSHUT.LMD"
 }

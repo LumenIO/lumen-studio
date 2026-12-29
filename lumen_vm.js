@@ -39,7 +39,7 @@ export const ICON_ENUM_NAMES = [
 
 export const LAYOUT_ENUM_NAMES = ['auto', 'segments', 'wide'];
 export const SUMMARY_ENUM_NAMES = ['none', 'value', 'meter'];
-export const VAL_KIND_NAMES = ['info', 'toggle', 'preset', 'action'];
+export const VAL_KIND_NAMES = ['info', 'toggle', 'preset', 'action', 'progress'];
 
 // Exact byte offsets of struct s5m2_core_api function pointers (verified via clang offsetof)
 const API_FP_SLOTS = [
@@ -106,6 +106,9 @@ const API_FP_SLOTS = [
   ['lyre_subscribe',            0x200],
   ['lyre_poll',                 0x208],
   ['log_async',                 0x210],
+  ['service_register_ex',       0x218],
+  ['service_get_ex',            0x220],
+  ['service_release',           0x228],
 ];
 
 // Extra service trap slots
@@ -499,6 +502,7 @@ export class LumenCoreVM {
     // 0x138 = osd_register_page, 0x140 = osd_register_hud, 0x170 = osd_mount, 0x178 = osd_register_overlay
     const targets = new Map([
       [0x128, 'service_register'],
+      [0x218, 'service_register_ex'],
       [0x138, 'osd_register_page'],
       [0x140, 'osd_register_hud'],
       [0x170, 'osd_mount'],
@@ -807,7 +811,8 @@ export class LumenCoreVM {
         this.x[0] = 0n;
         return;
       }
-      case 'service_register': {
+      case 'service_register':
+      case 'service_register_ex': {
         const svcName = this.mem.readCString(a0, 48).trim();
         if (svcName && /^[A-Za-z0-9._\-]{2,40}$/.test(svcName)) {
           this.services.set(svcName, a1);
@@ -818,9 +823,14 @@ export class LumenCoreVM {
         this.x[0] = 0n;
         return;
       }
-      case 'service_get': {
+      case 'service_get':
+      case 'service_get_ex': {
         const svcName = this.mem.readCString(a0, 48);
         this.x[0] = this.services.get(svcName) ?? 0n;
+        return;
+      }
+      case 'service_release': {
+        this.x[0] = 0n;
         return;
       }
       case 'osd_register_page': {
@@ -929,7 +939,7 @@ export class LumenCoreVM {
         return;
       }
       case 'get_feature_flags': {
-        this.x[0] = 0xFFn; // All ABI v15 extended features active
+        this.x[0] = 0x3FFn; // All ABI v15 extended + boot profiler + typed service contract features active
         return;
       }
       case 'hotkey_register': {

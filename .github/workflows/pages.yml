@@ -23,12 +23,40 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Assemble clean _site bundle
+        run: |
+          mkdir -p _site/dist
+          cp .nojekyll index.html iris.svg styles.css lumen_screen.css \
+             app.js binary_inspect.js camera_preview.js catalog.js \
+             extracted_hooks.js lumen_vm.js _site/
+          cp -R assets registry drivers _site/
+
+      - name: Bundle verified same-origin dist/ binaries from lumen-builds release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download lumen-builds \
+              --repo "${{ github.repository }}" \
+              --dir _site/dist 2>/dev/null; then
+            ls -lh _site/dist
+            node scripts/verify_dist.mjs _site
+          else
+            echo "::notice::No lumen-builds release found yet; deploying static Studio site without dist/ binaries."
+          fi
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "."
+          path: "_site"
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

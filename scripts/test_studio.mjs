@@ -1,0 +1,530 @@
+#!/usr/bin/env node
+/**
+ * Automated unit & contract test suite for Lumen Studio:
+ *   1. Registry + studio_sync.json hydration (24 plugins, zero CINEA2/LOGC3 public downloads)
+ *   2. WebUSB 04DA:2370 dual-baseline signature unlock protocol (1:1 s5m2_sig_unlock.py selftest)
+ *   3. UPD\0 loader1 h1 classification & SD.DAT secret guard
+ *   4. Pure-JS PKZIP archive builder integrity (verified via CRC32 & structure)
+ *   5. Real-binary fetcher refusal of missing stock-asset binaries (no silent dummy stubs)
+ *   6. Hook-driven 3:2 in-camera menu & Core STA/AP Wi-Fi subpage rendering
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  CORE_RELEASES,
+  PLUGIN_CATALOG,
+  applyStudioRegistryData,
+  getPluginById,
+  getStudioSync,
+} from '../catalog.js';
+import {
+  BinaryUnavailableError,
+  DRIVER_KIT_MANIFEST,
+  STOCK_LOADER1_H1_V37,
+  SVC_EEP_SIG_INDEX,
+  SVC_PID_NORMAL,
+  SVC_PID_SERVICE,
+  SVC_RTOS_INSN_EXPECT,
+  SVC_RTOS_INSN_INDEX,
+  backupRealSdConfigAndLogs,
+  buildDriverKitZip,
+  buildSvcWriteFrame76,
+  buildZipArchive,
+  classifyLoader1H1,
+  crc32,
+  deleteRealSdFile,
+  fetchVerifiedStudioBinary,
+  parseUpd,
+  routeAuxFileToSdPath,
+  runSvcSigUnlockSelftest,
+  runSvcSigUnlockSession,
+  scanRealSdDirectory,
+  svcFrameChecksum,
+  synthesizeLmdBinary,
+  verifyRealSdFirmwareFull,
+  writeRealSdFileWithVerify,
+} from '../binary_inspect.js';
+import {
+  buildActiveLumenMenu,
+  renderFullCameraPreview,
+  renderMiniCameraPreview,
+} from '../camera_preview.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STUDIO_ROOT = path.resolve(__dirname, '..');
+
+function testRegistryHydration() {
+  const indexDoc = JSON.parse(fs.readFileSync(path.join(STUDIO_ROOT, 'registry/index.json'), 'utf-8'));
+  const syncDoc = JSON.parse(fs.readFileSync(path.join(STUDIO_ROOT, 'registry/studio_sync.json'), 'utf-8'));
+  applyStudioRegistryData(indexDoc, syncDoc);
+
+  assert.ok(PLUGIN_CATALOG.length >= 24, `expected >=24 plugins, got ${PLUGIN_CATALOG.length}`);
+  const sdbench = getPluginById('SDBENCH');
+  const ramdump = getPluginById('RAMDUMP');
+  const recMgr = getPluginById('REC_MGR');
+  const lckSvc = getPluginById('LCK_SVC');
+  const cinea2 = getPluginById('CINEA2');
+  const logc3 = getPluginById('LOGC3');
+
+  assert.ok(sdbench && sdbench.distPath === 'dist/SDBENCH.LMD', 'SDBENCH hydrated with distPath');
+  assert.ok(ramdump && ramdump.verifyTier === 'hw_verified', 'RAMDUMP hydrated as hw_verified');
+  assert.ok(recMgr && recMgr.category === 'quality', 'REC_MGR category synced to quality');
+  assert.ok(lckSvc && lckSvc.distPath === 'dist/LCK_SVC.LMD', 'LCK_SVC hydrated with distPath');
+  assert.equal(cinea2.distPath, '', 'CINEA2 must never publish distPath');
+  assert.equal(cinea2.downloadUrl, '', 'CINEA2 must never publish downloadUrl');
+  assert.equal(logc3.distPath, '', 'LOGC3 must never publish distPath');
+  assert.equal(logc3.downloadUrl, '', 'LOGC3 must never publish downloadUrl');
+
+  const sync = getStudioSync();
+  assert.equal(sync.loaded, true);
+  assert.equal(CORE_RELEASES[0].abiVer, 15);
+  assert.equal(CORE_RELEASES[0].distPath, 'dist/LUMEN.LMD');
+  console.log('  [PASS] registry + studio_sync.json hydration (24 plugins, policy intact)');
+}
+
+async function testWebUsbSigUnlockProtocol() {
+  // Whitelist guards
+  assert.throws(() => buildSvcWriteFrame76(SVC_EEP_SIG_INDEX + 1, 1), /白名单/);
+  assert.throws(() => buildSvcWriteFrame76(SVC_EEP_SIG_INDEX, 2), /非法/);
+  const f1 = buildSvcWriteFrame76(SVC_EEP_SIG_INDEX, 1);
+  assert.equal(f1.length, 16);
+  assert.equal(f1[14], svcFrameChecksum(f1));
+  assert.equal(f1[15], 0);
+
+  function createMockLink(memInit) {
+    const mem = new Map(Object.entries(memInit).map(([k, v]) => [Number(k), v]));
+    const queue = [];
+    const writes = [];
+    return {
+      mem,
+      writes,
+      async ctrl() {},
+      async wr(frame) {
+        const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+        const op = frame[3];
+        const idx = dv.getUint32(4, true);
+        if (op === 0x75) {
+          const val = mem.get(idx) ?? 0;
+          const rep = new Uint8Array(16);
+          rep.set([0x08, 0x00, 0xFF, 0x36]);
+          new DataView(rep.buffer).setUint16(4, val, true);
+          rep[14] = svcFrameChecksum(rep);
+          queue.push(new Uint8Array([0x08]), rep);
+        } else if (op === 0x76) {
+          const val = dv.getUint32(8, true) & 0xFFFF;
+          mem.set(idx, val);
+          writes.push([idx, val]);
+          const rep = new Uint8Array(16);
+          rep.set([0x08, 0x00, 0xFF, 0x01]);
+          rep[14] = svcFrameChecksum(rep);
+          queue.push(new Uint8Array([0x08]), rep);
+        }
+      },
+      async rd(n) {
+        return queue.shift().subarray(0, n);
+      },
+    };
+  }
+
+  const lo = SVC_RTOS_INSN_EXPECT[0] | (SVC_RTOS_INSN_EXPECT[1] << 8);
+  const hi = SVC_RTOS_INSN_EXPECT[2] | (SVC_RTOS_INSN_EXPECT[3] << 8);
+  const noop = async () => {};
+
+  // 1) unlock 0 -> 1, check, restore 1 -> 0
+  const lnk = createMockLink({ [SVC_EEP_SIG_INDEX]: 0x0000, [SVC_RTOS_INSN_INDEX]: lo, [SVC_RTOS_INSN_INDEX + 1]: hi });
+  const r1 = await runSvcSigUnlockSession(lnk, { mode: 'unlock', delayMs: 0, sleepFn: noop });
+  assert.equal(r1.before, 0);
+  assert.equal(r1.after, 1);
+  assert.equal(r1.unlocked, true);
+  assert.equal(lnk.writes.length, 1);
+
+  const r2 = await runSvcSigUnlockSession(lnk, { mode: 'check', delayMs: 0, sleepFn: noop });
+  assert.equal(r2.unlocked, true);
+  assert.equal(r2.wrote, false);
+
+  const r3 = await runSvcSigUnlockSession(lnk, { mode: 'restore', delayMs: 0, sleepFn: noop });
+  assert.equal(r3.after, 0);
+  assert.equal(lnk.writes.length, 2);
+
+  // 2) abnormal value -> hard abort with ZERO writes
+  const badVal = createMockLink({ [SVC_EEP_SIG_INDEX]: 0xBEEF, [SVC_RTOS_INSN_INDEX]: lo, [SVC_RTOS_INSN_INDEX + 1]: hi });
+  await assert.rejects(() => runSvcSigUnlockSession(badVal, { mode: 'unlock', delayMs: 0, sleepFn: noop }), /异常值/);
+  assert.equal(badVal.writes.length, 0);
+
+  // 3) V3.7 baseline mismatch -> hard abort with ZERO writes
+  const badVer = createMockLink({ [SVC_EEP_SIG_INDEX]: 0x0000, [SVC_RTOS_INSN_INDEX]: 0x1234, [SVC_RTOS_INSN_INDEX + 1]: 0x5678 });
+  await assert.rejects(() => runSvcSigUnlockSession(badVer, { mode: 'unlock', delayMs: 0, sleepFn: noop }), /基线不符/);
+  assert.equal(badVer.writes.length, 0);
+
+  // 4) Built-in interactive selftest (4/4) & USB PID constants
+  assert.equal(SVC_PID_SERVICE, 0x2370);
+  assert.equal(SVC_PID_NORMAL, 0x2382);
+  const stLogs = [];
+  const stRes = await runSvcSigUnlockSelftest((line) => stLogs.push(line));
+  assert.equal(stRes.ok, true);
+  assert.equal(stRes.passed, 4);
+  assert.equal(stRes.total, 4);
+  assert.ok(stLogs.some(l => l.includes('4/4')));
+
+  console.log('  [PASS] WebUSB 04DA:2370 dual-baseline unlock protocol, guards & 4/4 selftest');
+}
+
+// Parse STORE-compressed PKZIP entries back out for strict verification
+function parseStoreZip(zipBytes) {
+  const dv = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  const td = new TextDecoder();
+  const entries = new Map();
+  let off = 0;
+  while (off + 4 <= zipBytes.length && dv.getUint32(off, true) === 0x04034B50) {
+    const flags = dv.getUint16(off + 6, true);
+    const comp = dv.getUint16(off + 8, true);
+    const wantCrc = dv.getUint32(off + 14, true);
+    const size = dv.getUint32(off + 18, true);
+    const nameLen = dv.getUint16(off + 26, true);
+    const extraLen = dv.getUint16(off + 28, true);
+    assert.equal(comp, 0, 'STORE compression');
+    assert.equal(flags & 0x0800, 0x0800, 'UTF-8 filename flag');
+    const name = td.decode(zipBytes.subarray(off + 30, off + 30 + nameLen));
+    const dataStart = off + 30 + nameLen + extraLen;
+    const data = zipBytes.subarray(dataStart, dataStart + size);
+    assert.equal(crc32(data), wantCrc, `ZIP entry CRC32 match for ${name}`);
+    entries.set(name, data);
+    off = dataStart + size;
+  }
+  return entries;
+}
+
+async function testDriverKitZipAndEncodings() {
+  const zipBytes = await buildDriverKitZip({
+    fetchText: async (relPath) => fs.readFileSync(path.join(STUDIO_ROOT, relPath), 'utf-8'),
+  });
+  const dv = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  assert.equal(dv.getUint32(0, true), 0x04034B50);
+  assert.equal(dv.getUint32(zipBytes.length - 22, true), 0x06054B50);
+  assert.equal(dv.getUint16(zipBytes.length - 12, true), DRIVER_KIT_MANIFEST.length);
+
+  const entries = parseStoreZip(zipBytes);
+  assert.equal(entries.size, DRIVER_KIT_MANIFEST.length);
+
+  const td = new TextDecoder();
+  for (const item of DRIVER_KIT_MANIFEST) {
+    const raw = entries.get(item.zipPath);
+    assert.ok(raw && raw.length > 0, `missing driver zip entry ${item.zipPath}`);
+    const hasBom = raw.length >= 3 && raw[0] === 0xEF && raw[1] === 0xBB && raw[2] === 0xBF;
+    assert.equal(hasBom, item.bom, `BOM mismatch on ${item.zipPath}`);
+    const body = hasBom ? raw.subarray(3) : raw;
+    const txt = td.decode(body);
+    if (item.crlf) {
+      assert.ok(txt.includes('\r\n'), `expected CRLF in ${item.zipPath}`);
+      assert.ok(!/(^|[^\r])\n/.test(txt), `bare LF found in CRLF file ${item.zipPath}`);
+    } else {
+      assert.ok(!txt.includes('\r\n'), `unexpected CRLF in LF file ${item.zipPath}`);
+    }
+  }
+
+  const winInf = td.decode(entries.get('Lumen-S5M2-WinUSB-Driver/windows/lumen_s5m2_winusb.inf'));
+  assert.ok(winInf.includes('VID_04DA&PID_2370'), 'WinUSB INF targets 04DA:2370');
+  assert.ok(winInf.includes('DeviceInterfaceGUIDs'), 'WinUSB INF declares DeviceInterfaceGUIDs');
+  assert.ok(winInf.includes('88BAE032-5A81-49F0-BC3D-A4FF138216D6'), 'WinUSB INF uses USBDevice class GUID');
+
+  const cdcInf = td.decode(entries.get('Lumen-S5M2-WinUSB-Driver/windows/lumen_s5m2_cdc.inf'));
+  assert.ok(cdcInf.includes('VID_04DA&PID_FFFE'), 'CDC INF targets 04DA:FFFE');
+  assert.ok(cdcInf.includes('usbser.inf'), 'CDC INF delegates to inbox usbser.inf');
+
+  const udev = td.decode(entries.get('Lumen-S5M2-WinUSB-Driver/linux/99-lumen-s5m2.rules'));
+  assert.ok(udev.includes('2370') && udev.includes('fffe'), 'udev rules cover 04DA:2370 and 04DA:FFFE');
+
+  console.log(`  [PASS] Windows/Linux USB driver kit ZIP (${entries.size} files, BOM/CRLF/LF & INF verified)`);
+}
+
+// In-memory File System Access API mock for real SD streaming/delete/scan/verify tests
+function createMockSdRoot(name = 'LUMIX_SD_MOCK', { corruptNextRead = false } = {}) {
+  const state = { corruptNextRead };
+  function makeFileHandle(fileName, initialBytes = new Uint8Array(0)) {
+    let stored = new Uint8Array(initialBytes);
+    return {
+      kind: 'file',
+      name: fileName,
+      async getFile() {
+        let view = stored;
+        if (state.corruptNextRead) {
+          state.corruptNextRead = false;
+          view = new Uint8Array(stored);
+          if (view.length > 0) view[view.length - 1] ^= 0xFF;
+        }
+        return {
+          name: fileName,
+          size: view.length,
+          async arrayBuffer() { return view.slice().buffer; },
+          slice(start = 0, end = view.length) {
+            const sub = view.subarray(start, end);
+            return { async arrayBuffer() { return sub.slice().buffer; } };
+          },
+        };
+      },
+      async createWritable() {
+        const chunks = [];
+        let aborted = false;
+        return {
+          async write(chunk) {
+            const u8 = chunk instanceof Uint8Array ? new Uint8Array(chunk) : new Uint8Array(chunk);
+            chunks.push(u8);
+          },
+          async abort() { aborted = true; },
+          async close() {
+            if (aborted) return;
+            const total = chunks.reduce((s, c) => s + c.length, 0);
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const c of chunks) { merged.set(c, off); off += c.length; }
+            stored = merged;
+          },
+        };
+      },
+    };
+  }
+  function makeDirHandle(dirName) {
+    const children = new Map();
+    return {
+      kind: 'directory',
+      name: dirName,
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getDirectoryHandle(subName, opts = {}) {
+        const existing = children.get(subName);
+        if (existing) {
+          if (existing.kind !== 'directory') throw new Error(`Not a directory: ${subName}`);
+          return existing;
+        }
+        if (opts.create) {
+          const d = makeDirHandle(subName);
+          children.set(subName, d);
+          return d;
+        }
+        const err = new Error(`NotFoundError: ${subName}`);
+        err.name = 'NotFoundError';
+        throw err;
+      },
+      async getFileHandle(fileName, opts = {}) {
+        const existing = children.get(fileName);
+        if (existing) {
+          if (existing.kind !== 'file') throw new Error(`Not a file: ${fileName}`);
+          return existing;
+        }
+        if (opts.create) {
+          const f = makeFileHandle(fileName);
+          children.set(fileName, f);
+          return f;
+        }
+        const err = new Error(`NotFoundError: ${fileName}`);
+        err.name = 'NotFoundError';
+        throw err;
+      },
+      async removeEntry(entryName) {
+        if (!children.has(entryName)) {
+          const err = new Error(`NotFoundError: ${entryName}`);
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        children.delete(entryName);
+      },
+      async *entries() {
+        for (const pair of children.entries()) yield pair;
+      },
+    };
+  }
+  const root = makeDirHandle(name);
+  root._state = state;
+  return root;
+}
+
+function buildSyntheticValidUpd({ fwVersion = 0x0380, loader1Hex = STOCK_LOADER1_H1_V37, totalSize = 8192 } = {}) {
+  const buf = new Uint8Array(totalSize);
+  const dv = new DataView(buf.buffer);
+  const te = new TextEncoder();
+  buf.set(te.encode('UPD\0'), 0);
+  buf.set(te.encode('MC8223'), 0x0C);
+  dv.setUint16(0x1E, fwVersion, true);
+  // Partition table at 0x200 (10 dummy entries, entry 1 = loader1 with stock h1)
+  const tblBase = 0x200;
+  const names = ['boot', 'loader1', 'loader2', 'loader3', 'storage', 'eep_fix', 'program', 'dummy7', 'dummy8', 'dummy9'];
+  dv.setUint32(tblBase, names.length, true);
+  for (let i = 0; i < names.length; i++) {
+    const p = tblBase + 4 + i * 92;
+    buf.set(te.encode(names[i]), p);
+    const sz = ['boot', 'loader2', 'loader3', 'storage'].includes(names[i]) ? 0 : 0x1000;
+    dv.setUint32(p + 16, sz, true);
+    dv.setUint32(p + 24, 1, true);
+    if (i === 1) {
+      for (let b = 0; b < 32; b++) {
+        buf[p + 28 + b] = parseInt(loader1Hex.slice(b * 2, b * 2 + 2), 16);
+      }
+    }
+  }
+  const bodyCrc = crc32(buf.subarray(0x200));
+  dv.setUint32(0x40, bodyCrc, true);
+  return buf;
+}
+
+async function testRealSdStreamingAndManagement() {
+  const root = createMockSdRoot('S5M2_EXFAT_64G');
+
+  // 1) Multi-chunk (>4 MiB) streaming write + byte-for-byte readback + CRC32
+  const bigBuf = new Uint8Array(5 * 1024 * 1024 + 123);
+  for (let i = 0; i < bigBuf.length; i += 4093) bigBuf[i] = (i * 31) & 0xFF;
+  const progMsgs = [];
+  const bigRes = await writeRealSdFileWithVerify(root, ['BIGTEST.BIN'], bigBuf, (pct, msg) => progMsgs.push([pct, msg]));
+  assert.equal(bigRes.verified, true);
+  assert.equal(bigRes.size, bigBuf.length);
+  assert.ok(progMsgs.some(([, m]) => m.includes('流式写入')), 'reports streaming write progress');
+  assert.ok(progMsgs.some(([, m]) => m.includes('回读')), 'reports chunked readback verification');
+
+  // 2) SD.DAT secret redline block & corruption detection
+  await assert.rejects(() => writeRealSdFileWithVerify(root, ['SD.DAT'], new Uint8Array(129024)), /SD\.DAT/);
+  root._state.corruptNextRead = true;
+  await assert.rejects(() => writeRealSdFileWithVerify(root, ['LUMIX', 'MODS', 'CORRUPT.LMD'], new Uint8Array([1, 2, 3, 4])), /校验失败/);
+
+  // 3) Write Core, Plugin, LIST.TXT, KV/Logs, and valid synthetic S5M2_V38.BIN
+  const coreBin = synthesizeLmdBinary({ pluginId: 'LUMEN', role: 'core', version: '0.2.6', coreAbiProvided: 15, titleZh: 'LumenCore' });
+  const modBin = synthesizeLmdBinary({ pluginId: 'SDBENCH', version: '1.0.0', coreAbiMin: 15, titleZh: '卡速基准' });
+  await writeRealSdFileWithVerify(root, ['LUMIX', 'LUMEN.LMD'], coreBin);
+  await writeRealSdFileWithVerify(root, ['LUMIX', 'MODS', 'SDBENCH.LMD'], modBin);
+  await writeRealSdFileWithVerify(root, ['LUMIX', 'MODS', 'LIST.TXT'], new TextEncoder().encode('SDBENCH.LMD\n'));
+  await writeRealSdFileWithVerify(root, ['LUMIX', 'UD_A.BIN'], new Uint8Array([0x55, 0x44, 0x41, 0x31]));
+  await writeRealSdFileWithVerify(root, ['LUMIX', 'UD_B.BIN'], new Uint8Array([0x55, 0x44, 0x42, 0x31]));
+  await writeRealSdFileWithVerify(root, ['LUMIX', 'CORE.LOG'], new TextEncoder().encode('S5M2_CORE_V1 abi=15 seg2=1\n'));
+  await deleteRealSdFile(root, ['BIGTEST.BIN']);
+
+  const updBin = buildSyntheticValidUpd({ fwVersion: 0x0380 });
+  await writeRealSdFileWithVerify(root, ['S5M2_V38.BIN'], updBin);
+
+  // 4) Scan real SD directory & full stream-verify firmware
+  const scanned = await scanRealSdDirectory(root);
+  assert.equal(scanned.core.present, true);
+  assert.equal(scanned.core.abiVer, 15);
+  assert.equal(scanned.installed.length, 1);
+  assert.equal(scanned.installed[0].id, 'SDBENCH');
+  assert.equal(scanned.sdFirmware.present, true);
+  assert.equal(scanned.sdFirmware.filename, 'S5M2_V38.BIN');
+  assert.equal(scanned.sdFirmware.loader1Status, 'stock');
+  assert.equal(scanned.sdFirmware.loader1Ok, true);
+  assert.equal(scanned.sdFirmware.emptyBootPartsOk, true);
+
+  const fwFull = await verifyRealSdFirmwareFull(root, 'S5M2_V38.BIN');
+  assert.equal(fwFull.allOk, true);
+  assert.equal(fwFull.crcOk, true);
+  assert.equal(fwFull.loader1Ok, true);
+  assert.equal(fwFull.versionOk, true);
+
+  // 5) Backup KV + Logs ZIP
+  const backup = await backupRealSdConfigAndLogs(root);
+  const bEntries = parseStoreZip(backup.zipBytes);
+  assert.equal(bEntries.size, 4);
+  assert.ok(bEntries.has('LUMIX/UD_A.BIN') && bEntries.has('LUMIX/UD_B.BIN') && bEntries.has('LUMIX/CORE.LOG') && bEntries.has('LUMIX/MODS/LIST.TXT'));
+
+  // 6) Protected delete guard & normal plugin/firmware delete
+  for (const prot of [['LUMIX', 'UD_A.BIN'], ['LUMIX', 'UD_B.BIN'], ['LUMIX', 'LUMEN.LMD'], ['LUMIX', 'WIFI.CFG'], ['DCIM'], ['SD.DAT']]) {
+    await assert.rejects(() => deleteRealSdFile(root, prot), /安全护栏/);
+  }
+  await deleteRealSdFile(root, ['LUMIX', 'MODS', 'SDBENCH.LMD']);
+  await deleteRealSdFile(root, ['S5M2_V38.BIN']);
+  const afterDel = await scanRealSdDirectory(root);
+  assert.equal(afterDel.installed.length, 0);
+  assert.equal(afterDel.sdFirmware.present, false);
+
+  console.log('  [PASS] real SD 4 MiB streaming write/readback, delete guards, full UPD verify & KV/log backup');
+}
+
+function testAuxRouting() {
+  assert.deepEqual(routeAuxFileToSdPath('Kodak 2383.cube').segments, ['LUMIX', 'LUT', 'LIST1', 'KODAK238.CUBE']);
+  assert.deepEqual(routeAuxFileToSdPath('leica_m11.raw').segments, ['LUMIX', 'SHUTTER', 'LEICA_M1.RAW']);
+  assert.deepEqual(routeAuxFileToSdPath('reid.bin').segments, ['LUMIX', 'REID.BIN']);
+  assert.deepEqual(routeAuxFileToSdPath('WIFISRV.ELF').segments, ['LUMIX', 'WIFISRV.ELF']);
+  assert.throws(() => routeAuxFileToSdPath('SD.DAT', 129024), /SD\.DAT/);
+  assert.throws(() => routeAuxFileToSdPath('photo.jpg'), /不支持/);
+  console.log('  [PASS] auxiliary file S5M2 SD path routing & SD.DAT guard');
+}
+
+function testUpdAndLoader1Guards() {
+  const sdDat = new Uint8Array(129024);
+  const blocked = parseUpd(sdDat, 'SD.DAT');
+  assert.equal(blocked.valid, false);
+  assert.equal(blocked.blockedSecret, true);
+
+  assert.equal(classifyLoader1H1(STOCK_LOADER1_H1_V37).status, 'stock');
+  assert.equal(classifyLoader1H1(STOCK_LOADER1_H1_V37).ok, true);
+  assert.equal(classifyLoader1H1('1b241c789cfd26702d33c340f25e2cafa371e745f43519d96791d76d6f7c3400').status, 'opta');
+  assert.equal(classifyLoader1H1('0'.repeat(64)).ok, false);
+  console.log('  [PASS] UPD loader1 h1 classification & SD.DAT secret block');
+}
+
+async function testBinaryFetcherAndZipBuilder() {
+  // Missing stock-asset plugin must throw BinaryUnavailableError (never fake stub)
+  await assert.rejects(
+    () => fetchVerifiedStudioBinary({ filename: 'CINEA2.LMD', expectedId: 'CINEA2', distPath: '', downloadUrl: '' }),
+    (err) => err instanceof BinaryUnavailableError && err.reason === 'stock-asset-local-only'
+  );
+
+  // Local override validates LMOD + LMET cleanly
+  const sample = synthesizeLmdBinary({ pluginId: 'TESTMOD', version: '1.0.0', titleZh: '测试' });
+  const localRes = await fetchVerifiedStudioBinary({
+    filename: 'TESTMOD.LMD',
+    expectedId: 'TESTMOD',
+    localOverrideBytes: sample,
+    expectLmod: true,
+  });
+  assert.equal(localRes.source, 'local-file');
+  assert.equal(localRes.sha256.length, 64);
+
+  // Pure-JS PKZIP archive builder
+  const zipBytes = buildZipArchive([
+    { path: 'LUMIX/LUMEN.LMD', data: sample },
+    { path: 'LUMIX/MODS/LIST.TXT', data: 'SDBENCH.LMD\n' },
+  ]);
+  const dv = new DataView(zipBytes.buffer);
+  assert.equal(dv.getUint32(0, true), 0x04034B50, 'ZIP local header signature');
+  assert.equal(dv.getUint32(zipBytes.length - 22, true), 0x06054B50, 'ZIP EOCD signature');
+  assert.equal(dv.getUint16(zipBytes.length - 12, true), 2, 'ZIP entry count == 2');
+  console.log('  [PASS] real binary fetcher guard & PKZIP archive builder');
+}
+
+function testCameraPreviewRendering() {
+  const menu = buildActiveLumenMenu(['REC_MGR', 'LUTPLUS', 'ISPCLEAN', 'SDBENCH', 'RAMDUMP'], { lang: 'zh' });
+  assert.ok(menu.byCat.quality.some(r => r._plugin === 'REC_MGR'), 'REC_MGR mounted in quality');
+  assert.ok(menu.byCat.quality.some(r => r._plugin === 'LUTPLUS'), 'LUTPLUS mounted in quality');
+  assert.ok(menu.byCat.extensions.some(r => r._plugin === 'SDBENCH'), 'SDBENCH mounted in extensions');
+  assert.ok(menu.byCat.extensions.some(r => r._plugin === 'RAMDUMP'), 'RAMDUMP mounted in extensions');
+  assert.ok(menu.subpages['CORE:wifi'], 'Core STA/AP Wi-Fi subpage present');
+  assert.ok(menu.subpages['CORE:status'], 'Core runtime diagnostics subpage present');
+
+  const html = renderFullCameraPreview({
+    enabledIds: ['REC_MGR', 'SDBENCH', 'RAMDUMP'],
+    activeCat: 'extensions',
+    activeSubKey: 'CORE:wifi',
+  });
+  assert.ok(html.includes('Wi-Fi (STA)') && html.includes('相机热点 (AP)'), 'STA/AP Wi-Fi mode switcher rendered');
+  const mini = renderMiniCameraPreview('SDBENCH', 1, 'zh');
+  assert.ok(mini.includes('lm-screen'), 'SDBENCH mini camera preview renders');
+  console.log('  [PASS] 3:2 in-camera preview (SDBENCH, RAMDUMP, REC_MGR@Quality, STA/AP Wi-Fi)');
+}
+
+async function main() {
+  console.log('[test_studio] running Lumen Studio verification suite...');
+  testRegistryHydration();
+  await testWebUsbSigUnlockProtocol();
+  await testDriverKitZipAndEncodings();
+  testUpdAndLoader1Guards();
+  await testRealSdStreamingAndManagement();
+  testAuxRouting();
+  await testBinaryFetcherAndZipBuilder();
+  testCameraPreviewRendering();
+  console.log('[test_studio] ALL TESTS PASS');
+}
+
+main().catch(err => {
+  console.error('[test_studio] FAIL:', err);
+  process.exit(1);
+});

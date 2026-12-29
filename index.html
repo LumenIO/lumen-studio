@@ -65,6 +65,11 @@
     <symbol id="ic-down" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
     <symbol id="ic-right" viewBox="0 0 24 24"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></symbol>
     <symbol id="ic-sort" viewBox="0 0 24 24"><path d="M4 7h12M4 12h9M4 17h6m8-9v10m0 0-3-3m3 3 3-3"/></symbol>
+    <symbol id="ic-sync" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.6L4 8m0-4v4h4M4 13a8 8 0 0 0 14.5 4.6L20 16m0 4v-4h-4"/></symbol>
+    <symbol id="ic-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3V7m-8 0 .8 12.2c.1.9.8 1.6 1.7 1.6h6c.9 0 1.6-.7 1.7-1.6L17.5 7"/></symbol>
+    <symbol id="ic-key" viewBox="0 0 24 24"><circle cx="8" cy="14" r="4.5"/><path d="M11.5 10.8 19.5 3m-2.5 2.5 2.5 2.5m-5-1 2.2 2.2"/></symbol>
+    <symbol id="ic-zip" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M12 4v3m0 3v2m0 3v2m-2-9h4m-4 6h4"/></symbol>
+    <symbol id="ic-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
     <symbol id="ic-camera" viewBox="0 0 24 24">
       <path d="M4 7h3l1.6-2.5h6.8L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
       <circle cx="12" cy="13.2" r="3.8"/>
@@ -152,6 +157,12 @@
     <symbol id="dom-lut" viewBox="0 0 24 24">
       <rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 9.5h16M4 14.5h16M9.5 4v16M14.5 4v16"/>
     </symbol>
+    <symbol id="dom-bench" viewBox="0 0 24 24">
+      <path d="M4 18a9.5 9.5 0 1 1 16 0Z"/><path d="m12 13.5 4.5-5.5"/><circle cx="12" cy="14" r="1.4" fill="currentColor"/>
+    </symbol>
+    <symbol id="dom-dump" viewBox="0 0 24 24">
+      <path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/>
+    </symbol>
   </svg>
 
   <!-- Full-Viewport Native SPA Shell (3-Pane Desktop / Bottom-Tab Mobile) -->
@@ -218,7 +229,7 @@
     <div class="modal-head">
       <div class="modal-head-text">
         <h2 id="conn-modal-title">连接设备与传输通道</h2>
-        <p>支持真实 SD 卡目录直写、WebSerial CDC 串口热推与四套即时模拟场景</p>
+        <p>支持真实 SD 卡直写、Wi-Fi 无线、WebUSB 跳签（附 Windows 驱动）与模拟场景</p>
       </div>
       <button class="icon-btn" id="conn-modal-close" type="button" aria-label="关闭">
         <svg class="ic" aria-hidden="true"><use href="#ic-close"/></svg>
@@ -239,6 +250,20 @@
       </button>
     </div>
     <div class="modal-body" id="progress-modal-body"></div>
+  </dialog>
+
+  <!-- CI Sync & Public Releases Modal -->
+  <dialog class="app-modal" id="sync-modal" aria-labelledby="sync-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h2 id="sync-modal-title">CI 自动同步与发布台账</h2>
+        <p id="sync-modal-sub">Lumen Tag / Release 经 GitHub Actions 零固件编译并校验同步</p>
+      </div>
+      <button class="icon-btn" id="sync-modal-close" type="button" aria-label="关闭">
+        <svg class="ic" aria-hidden="true"><use href="#ic-close"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" id="sync-modal-body"></div>
   </dialog>
 
   <!-- Floating Status Toast -->

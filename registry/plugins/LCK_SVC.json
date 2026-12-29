@@ -1,0 +1,36 @@
+{
+  "plugin_id": "LCK_SVC",
+  "version": "1.0.0",
+  "core_abi_min": 12,
+  "verify_tier": "qemu_verified",
+  "category": "service",
+  "asset_tier": "system_service",
+  "role": "service",
+  "load_priority": 15,
+  "default_off": false,
+  "guarded_setting": false,
+  "locked_if_dep": false,
+  "hotpush_safe": false,
+  "requires": [],
+  "conflicts": [],
+  "fw_reqs": [
+    "WIFI_SHMBOOT",
+    "EXT_TIER2"
+  ],
+  "aux_files": [
+    "\\LUMIX\\WIFISRV.ELF"
+  ],
+  "title_zh": "双核 Linux LNX5 跨核桥接服务",
+  "title_en": "Dual-Core Linux LNX5 Bridge",
+  "summary": "复用 lumen_shmboot 与统一守护进程 WIFISRV.ELF，为 RTOS 插件提供隔离 CPU3 Linux 算力与跨核文件桥接能力。",
+  "menu_path": "无独立菜单（底层跨核服务）",
+  "repo": "https://github.com/LumenIO/lumen",
+  "path": "mods/plugins/lck_svc",
+  "bundle": "optional",
+  "size": 8556,
+  "crc32": "c446ee0a",
+  "sha256": "17cf9ac8488adf21f16fca27990644ebff3f42be162240912c8ff75459d21566",
+  "git_commit": "80c572f",
+  "dist_path": "dist/LCK_SVC.LMD",
+  "download_url": "https://github.com/LumenIO/lumen-studio/releases/download/lumen-builds/LCK_SVC.LMD"
+}

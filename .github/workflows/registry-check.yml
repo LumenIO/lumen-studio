@@ -1,19 +1,23 @@
-name: Validate Plugin Registry
+name: Validate Plugin Registry & Studio Tests
 
 on:
   push:
     branches: [main]
     paths:
       - "registry/**"
+      - "drivers/**"
       - "scripts/**"
-      - "binary_inspect.js"
-      - "lumen_vm.js"
+      - "*.js"
+      - "*.html"
+      - "*.css"
   pull_request:
     paths:
       - "registry/**"
+      - "drivers/**"
       - "scripts/**"
-      - "binary_inspect.js"
-      - "lumen_vm.js"
+      - "*.js"
+      - "*.html"
+      - "*.css"
 
 jobs:
   validate:
@@ -25,5 +29,11 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Validate registry manifests, index, and release downloads
-        run: node scripts/validate_registry.mjs --check-index --verify-downloads
+      - name: Validate registry manifests, index, and sync ledger
+        run: node scripts/validate_registry.mjs --check-index
+
+      - name: Run Lumen Studio unit & VM tests
+        run: |
+          if [ -f scripts/test_studio.mjs ]; then
+            node scripts/test_studio.mjs
+          fi

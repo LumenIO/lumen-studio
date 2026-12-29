@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Validate `registry/plugins/*.json`, optionally verify compiled `.LMD` binaries
- * via `binary_inspect.js` + `LumenCoreVM`, and generate/check `registry/index.json`.
+ * Validate `registry/plugins/*.json`, `registry/studio_sync.json`, optionally verify
+ * compiled `.LMD` binaries via `binary_inspect.js` + `LumenCoreVM`, and generate/check
+ * `registry/index.json`.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -15,13 +16,17 @@ const STUDIO_ROOT = path.resolve(__dirname, '..');
 const REG_DIR = path.join(STUDIO_ROOT, 'registry');
 const PLUGINS_DIR = path.join(REG_DIR, 'plugins');
 const INDEX_PATH = path.join(REG_DIR, 'index.json');
+const SYNC_PATH = path.join(REG_DIR, 'studio_sync.json');
 
 const VALID_TIERS = new Set(['experimental', 'qemu_verified', 'hw_verified']);
 const VALID_CATS = new Set(['quality', 'shoot', 'display', 'extensions', 'service', 'af']);
 const VALID_ASSET_TIERS = new Set(['pure_source', 'system_service', 'stock_asset']);
+const FORBIDDEN_PUBLIC_FILES = new Set(['sd.dat', 'cinea2.lmd', 'logc3.lmd']);
 const ID_RE = /^[A-Z0-9_]{2,8}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const CRC32_RE = /^[0-9a-f]{8}$/;
+const DIST_PATH_RE = /^dist\/[A-Z0-9_]{2,12}\.(LMD|ELF)$/;
 
 function parseArgs(argv) {
   const out = { writeIndex: false, checkIndex: false, lmdDir: '', verifyDownloads: false };
@@ -38,6 +43,12 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
+function checkPublicSafetyName(name, ctx) {
+  const base = path.basename(String(name || '')).toLowerCase();
+  assert(!FORBIDDEN_PUBLIC_FILES.has(base), `${ctx}: forbidden public file ${base}`);
+  assert(!base.endsWith('.bin') && !base.endsWith('.upd'), `${ctx}: firmware container ${base} forbidden in public studio`);
+}
+
 function validateEntry(file, entry) {
   const expectedId = path.basename(file, '.json');
   assert(entry && typeof entry === 'object' && !Array.isArray(entry), `${file}: root must be an object`);
@@ -51,12 +62,50 @@ function validateEntry(file, entry) {
   assert(typeof entry.repo === 'string' && entry.repo.startsWith('https://'), `${file}: repo must be https:// URL`);
   assert(typeof entry.title_en === 'string' && entry.title_en.length > 0, `${file}: title_en required`);
   assert(typeof entry.summary === 'string' && entry.summary.length > 0, `${file}: summary required`);
+  if (entry.sha256) {
+    assert(SHA256_RE.test(entry.sha256), `${file}: sha256 must be lowercase 64-hex`);
+  }
+  if (entry.crc32) {
+    assert(CRC32_RE.test(entry.crc32), `${file}: crc32 must be lowercase 8-hex`);
+  }
+  if (entry.dist_path) {
+    assert(DIST_PATH_RE.test(entry.dist_path), `${file}: dist_path must match ${DIST_PATH_RE}`);
+    checkPublicSafetyName(entry.dist_path, file);
+    assert(SHA256_RE.test(entry.sha256 || ''), `${file}: dist_path requires lowercase 64-hex sha256`);
+  }
   if (entry.download_url) {
     assert(entry.download_url.startsWith('https://'), `${file}: download_url must use https://`);
+    checkPublicSafetyName(entry.download_url, file);
     assert(SHA256_RE.test(entry.sha256 || ''), `${file}: download_url requires lowercase 64-hex sha256`);
   }
   if (entry.plugin_id === 'CINEA2' || entry.plugin_id === 'LOGC3') {
     assert(!entry.download_url, `${file}: stock color-science plugins must not publish public binary download_url`);
+    assert(!entry.dist_path, `${file}: stock color-science plugins must not publish public dist_path`);
+  }
+}
+
+function validateSyncManifest() {
+  if (!fs.existsSync(SYNC_PATH)) return;
+  const doc = JSON.parse(fs.readFileSync(SYNC_PATH, 'utf-8'));
+  assert(doc && typeof doc === 'object', 'studio_sync.json: root must be an object');
+  assert(doc.schema_version === 1, 'studio_sync.json: schema_version must be 1');
+  assert(typeof doc.lumen_commit === 'string' && doc.lumen_commit.length >= 7, 'studio_sync.json: lumen_commit required');
+  if (doc.core_binary) {
+    if (doc.core_binary.sha256) assert(SHA256_RE.test(doc.core_binary.sha256), 'studio_sync.json: invalid core_binary.sha256');
+    if (doc.core_binary.dist_path) checkPublicSafetyName(doc.core_binary.dist_path, 'studio_sync.json:core_binary');
+  }
+  if (doc.wifisrv_binary) {
+    if (doc.wifisrv_binary.sha256) assert(SHA256_RE.test(doc.wifisrv_binary.sha256), 'studio_sync.json: invalid wifisrv_binary.sha256');
+    if (doc.wifisrv_binary.dist_path) checkPublicSafetyName(doc.wifisrv_binary.dist_path, 'studio_sync.json:wifisrv_binary');
+  }
+  for (const rel of (doc.public_releases || [])) {
+    assert(rel.status === 'hw_verified' || rel.status === 'qemu_verified', `studio_sync.json: unverified release ${rel.tag} leaked`);
+    for (const a of (rel.assets || [])) {
+      checkPublicSafetyName(a.name, `studio_sync.json:release:${rel.tag}`);
+      for (const ze of (a.entries || [])) {
+        checkPublicSafetyName(ze, `studio_sync.json:release:${rel.tag}:${a.name}`);
+      }
+    }
   }
 }
 
@@ -74,6 +123,7 @@ function verifyBinary(bytes, filename, expectedId, expectedSha256 = '') {
   vm.loadLmod(bytes);
   vm.initPlugin(1500000);
   const desc = vm.extractFullDescriptor();
+  assert(!vm.unsupportedInsn, `${filename}: unsupported AArch64 instruction ${JSON.stringify(vm.unsupportedInsn)}`);
   return { parsed, desc };
 }
 
@@ -95,6 +145,7 @@ async function main() {
   }
 
   entries.sort((a, b) => (a.load_priority ?? 40) - (b.load_priority ?? 40) || a.plugin_id.localeCompare(b.plugin_id));
+  validateSyncManifest();
 
   let verifiedBins = 0;
   if (args.lmdDir) {
@@ -102,7 +153,7 @@ async function main() {
       const lmdPath = path.join(args.lmdDir, `${e.plugin_id}.LMD`);
       if (!fs.existsSync(lmdPath)) continue;
       const bytes = new Uint8Array(fs.readFileSync(lmdPath));
-      const { parsed, desc } = verifyBinary(bytes, `${e.plugin_id}.LMD`, e.plugin_id);
+      const { parsed, desc } = verifyBinary(bytes, `${e.plugin_id}.LMD`, e.plugin_id, e.sha256 || '');
       verifiedBins++;
       console.log(
         `  [LMD OK] ${e.plugin_id.padEnd(9)} v${parsed.lmet.version} abi>=${parsed.lmet.coreAbiMin} ` +
