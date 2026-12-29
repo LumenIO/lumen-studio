@@ -90,13 +90,13 @@ python3 -m http.server 4174 --bind 127.0.0.1
 
 ---
 
-## 五、Lumen Tag / Release 自动同步机制
+## 五、Lumen Tag / Release 与单插件独立发布同步机制
 
-`LumenIO/lumen` 仓库通过 `.github/workflows/sync-studio.yml` 在每次发布 **GitHub Release（正式版 / Pre-release）** 或推送 **`v*` 版本标签** 时自动同步至本仓库与 GitHub Pages：
+`LumenIO/lumen` 支持**两种 CI 自动同步与发布路径**，并严格为每个可直下插件保留其各自最新的 Release：
 
-1. **零固件编译与公开合规门禁**：运行 `tools/packaging/sync_studio.py`，零固件构建 `LUMEN.LMD`、`WIFISRV.ELF`、`LCK_SVC.LMD` 与 20 枚纯源码/系统服务插件（若 Release 附带 `Lumen-SD.zip`，同步导入合规的 `REC_MGR.LMD`），全部强制通过 `verify_artifact.py --public`（严禁 `.BIN`/`.UPD`、`SD.DAT`、`CINEA2.LMD`、`LOGC3.LMD`）。
-2. **元数据与 VM 钩子刷新**：更新 `registry/plugins/*.json`（保留社区第三方插件）、`registry/index.json`、`registry/studio_sync.json` 并通过 `scripts/extract_lumen_hooks.mjs --merge` 提取最新 `extracted_hooks.js`。
-3. **零 Git 膨胀二进制分发**：已校验的 `.LMD` / `WIFISRV.ELF` / `CHECKSUMS.txt` 发布至本仓库滚动 Release `lumen-builds`（不提交二进制进 Git 历史）；`pages.yml` 部署 GitHub Pages 时自动下载并按 `SHA-256` 复核进 `_site/dist/`，实现浏览器同源免 CORS 真实下载与写卡。
+1. **整包 Release / `v*` 标签（`.github/workflows/sync-studio.yml`）**：零固件构建 `LUMEN.LMD`、`WIFISRV.ELF`、`LCK_SVC.LMD` 与 20 枚纯源码/系统服务插件（若 Release 附带 `Lumen-SD.zip`，同步导入合规的 `REC_MGR.LMD`），自动更新 `registry/l1_patch.json` 与 `extracted_hooks.js`；若某插件已有独立 `plugin/<ID>-v*` Release（且版本更新或二进制未变）或曾发布过合规资产（如 `REC_MGR.LMD`），全量同步会**保留其最新 Release 元数据与下载地址**。
+2. **单插件 Tag 独立发布（`.github/workflows/plugin-release.yml`）**：对任意 21 枚 CI 可直下插件推送 `plugin/<PLUGIN_ID>-v<VERSION>` 标签（如 `plugin/SDBENCH-v1.0.0`）或手动触发 workflow，CI 自动编译该插件并发布独立 GitHub Release（附 `<PLUGIN_ID>.LMD` 与 SHA-256），同时仅增量更新 `LumenIO/lumen-studio` 中该插件的 `registry/plugins/<ID>.json`、`lumen-builds` 资产与合并 `CHECKSUMS.txt`，**完整保留其余全部插件各自的最新 Release**。
+3. **需本地编译插件引导（`CINEA2` / `LOGC3` / 可选 `REC_MGR`）**：含原厂色彩/规格资产的插件绝不在公开 CI 分发；Studio 市场提供「需本地编译」筛选与分平台（macOS / Linux / Windows WSL2）交互式编译向导，内置按需快速解密（`upd_extract.py --targets ... --decompress-pr`）、`lumen-build build` 命令与直拖 `.LMD` 导入写卡闭环。
 
 ---
 

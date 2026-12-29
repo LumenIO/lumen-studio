@@ -1421,7 +1421,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 /* =========================================================================
    RESPONSIVE BREAKPOINTS (Tablet 2-Pane & Mobile Native App Shell)
    ========================================================================= */
-@media (max-width: 1360px) {
+@media (max-width: 1480px) {
   .cmd-trigger { width: 34px; padding: 0; justify-content: center; flex: none; }
   .cmd-trigger-text, .cmd-trigger .kbd { display: none; }
 }
@@ -2947,7 +2947,130 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   line-height: 1.5;
 }
 
+/* Per-Plugin Latest Release Link & Local Build Guide Card / Modal */
+.release-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--info-soft);
+  color: var(--info);
+  text-decoration: none;
+  font-size: 11px;
+  font-weight: 600;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.release-link-pill:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.local-build-card {
+  margin-top: 10px;
+  padding: 12px 13px;
+  border-radius: var(--rad-md);
+  background: var(--warn-soft);
+  border: 1px solid rgba(245, 180, 60, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.local-build-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-body);
+}
+.local-build-card-desc {
+  margin: 0;
+  font-size: var(--text-meta);
+  color: var(--ink);
+  line-height: 1.52;
+}
+.local-build-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.local-build-card .driver-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.local-build-card .driver-cmd-row code {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+}
+.local-build-card .driver-cmd-row button {
+  flex: none;
+}
+.market-filter-seg .seg-btn {
+  padding: 0 9px;
+}
+.lb-os-seg {
+  max-width: 100%;
+}
+.local-build-card-actions > * {
+  flex: 1 1 140px;
+  justify-content: center;
+}
+#local-build-modal {
+  width: min(740px, 94vw);
+}
+.lb-modal-step {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.lb-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-body);
+}
+.lb-code-block {
+  margin: 0;
+  border-radius: var(--rad-sm);
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+.sync-plugin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.sync-plugin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--rad-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
 @media (max-width: 760px) {
+  .sync-plugin-grid { grid-template-columns: 1fr; }
+  .lb-os-seg { width: 100%; }
+  .lb-os-seg .seg-btn { flex: 1; padding: 0 6px; font-size: 11.5px; }
+  .local-build-card-actions > * { flex: 1 1 100%; }
   .blank-init-grid { grid-template-columns: 1fr; }
   .cal-region-grid { grid-template-columns: 1fr; }
   .cal-mode-seg { width: 100%; }

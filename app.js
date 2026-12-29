@@ -14,6 +14,7 @@ import {
   PLUGIN_CATALOG,
   VERIFY_TIERS,
   getL1PatchManifest,
+  getLocalBuildRecipe,
   getPluginById,
   getStudioSync,
   loadStudioRegistryData,
@@ -205,6 +206,10 @@ const state = {
   usbUnlockLogs: [],
   usbUnlockResult: null,
   driverTab: (() => {
+    const plat = detectClientPlatform();
+    return plat === 'macos' ? 'macos' : (plat === 'linux' ? 'linux' : 'windows');
+  })(),
+  localBuildOs: (() => {
     const plat = detectClientPlatform();
     return plat === 'macos' ? 'macos' : (plat === 'linux' ? 'linux' : 'windows');
   })(),
@@ -2300,12 +2305,13 @@ function renderStageBar() {
   let contextualControls = '';
   if (state.view === 'market') {
     contextualControls = `
-      <div class="segmented desktop-seg" role="tablist" aria-label="兼容性筛选">
+      <div class="segmented desktop-seg market-filter-seg" role="tablist" aria-label="兼容性筛选">
         <button class="seg-btn ${state.compatFilter === 'all' ? 'is-active' : ''}" data-cf="all" type="button">全部</button>
         <button class="seg-btn ${state.compatFilter === 'compatible' ? 'is-active' : ''}" data-cf="compatible" type="button">兼容</button>
-        <button class="seg-btn ${state.compatFilter === 'hw_verified' ? 'is-active' : ''}" data-cf="hw_verified" type="button">真机已验</button>
+        <button class="seg-btn ${state.compatFilter === 'hw_verified' ? 'is-active' : ''}" data-cf="hw_verified" type="button">真机</button>
         <button class="seg-btn ${state.compatFilter === 'ci_built' ? 'is-active' : ''}" data-cf="ci_built" type="button">可直下</button>
-        <button class="seg-btn ${state.compatFilter === 'updates' ? 'is-active' : ''}" data-cf="updates" type="button">更新${updatables.length ? ` (${updatables.length})` : ''}</button>
+        <button class="seg-btn ${state.compatFilter === 'local_build' ? 'is-active' : ''}" data-cf="local_build" type="button">本地编译</button>
+        <button class="seg-btn ${state.compatFilter === 'updates' ? 'is-active' : ''}" data-cf="updates" type="button">更新${updatables.length ? `(${updatables.length})` : ''}</button>
       </div>
       <button class="icon-btn desktop-seg" id="bar-layout-toggle" type="button" title="${state.layoutMode === 'grid' ? '切换列表视图' : '切换卡片网格'}" aria-label="切换视图布局">
         <svg class="ic" aria-hidden="true"><use href="#${state.layoutMode === 'grid' ? 'ic-list' : 'ic-grid'}"/></svg>
@@ -2890,6 +2896,7 @@ function renderMarketStage(container, animCls) {
     if (state.compatFilter === 'compatible' && !compat.bestVersion) return false;
     if (state.compatFilter === 'hw_verified' && p.verifyTier !== 'hw_verified') return false;
     if (state.compatFilter === 'ci_built' && !hasRealPluginBinary(p)) return false;
+    if (state.compatFilter === 'local_build' && hasRealPluginBinary(p)) return false;
     if (state.compatFilter === 'updates' && !hasUpdate) return false;
     if (state.search.trim()) {
       const q = state.search.trim().toLowerCase();
@@ -2958,9 +2965,10 @@ function renderMarketStage(container, animCls) {
       <!-- Mobile Filter & Category Quick Controls -->
       <div class="mobile-cat-bar">
         <div class="segmented" style="width:100%;justify-content:space-between;margin-bottom:4px;">
-          <button class="seg-btn ${state.compatFilter === 'all' ? 'is-active' : ''}" style="flex:1;" data-mcf="all" type="button">全部插件</button>
-          <button class="seg-btn ${state.compatFilter === 'compatible' ? 'is-active' : ''}" style="flex:1;" data-mcf="compatible" type="button">兼容当前</button>
-          <button class="seg-btn ${state.compatFilter === 'updates' ? 'is-active' : ''}" style="flex:1;" data-mcf="updates" type="button">可更新</button>
+          <button class="seg-btn ${state.compatFilter === 'all' ? 'is-active' : ''}" style="flex:1;" data-mcf="all" type="button">全部</button>
+          <button class="seg-btn ${state.compatFilter === 'ci_built' ? 'is-active' : ''}" style="flex:1;" data-mcf="ci_built" type="button">可直下</button>
+          <button class="seg-btn ${state.compatFilter === 'local_build' ? 'is-active' : ''}" style="flex:1;" data-mcf="local_build" type="button">本地编译</button>
+          <button class="seg-btn ${state.compatFilter === 'updates' ? 'is-active' : ''}" style="flex:1;" data-mcf="updates" type="button">更新</button>
         </div>
         ${CATEGORIES.map(c => `
           <button class="seg-btn ${state.category === c.id ? 'is-active' : ''}" style="background:var(--bg-card);border:1px solid var(--border);" data-mcat="${c.id}" type="button">${esc(c.label)}</button>
@@ -3043,9 +3051,11 @@ function renderMarketStage(container, animCls) {
               <p class="p-card-desc">${esc(p.summary)}</p>
               <div class="p-card-foot">
                 <span class="status-dot-tag ${pillCls}">${esc(pillTxt)}</span>
-                <span class="muted">${esc(hasRealPluginBinary(p)
-                  ? (state.localLmdOverrides.has(p.id) ? '本地 .LMD 就绪' : (p.requires.length ? `依赖 ${p.requires.join('+')}` : `ABI v${ver.minAbi}+ · 可直下`))
-                  : '需本地固件编译')}</span>
+                <span class="${hasRealPluginBinary(p) ? 'muted' : 'tone-warn'}" style="font-size:var(--text-meta);">${esc(hasRealPluginBinary(p)
+                  ? (state.localLmdOverrides.has(p.id)
+                    ? '本地 .LMD 就绪'
+                    : (p.releaseTag ? `${p.releaseTag} · 可直下` : (p.requires.length ? `依赖 ${p.requires.join('+')}` : `ABI v${ver.minAbi}+ · 可直下`)))
+                  : '需本地编译 · 查看向导')}</span>
               </div>
             </div>
           `;
@@ -4516,18 +4526,57 @@ function renderMarketInspector(pane) {
       <p style="margin:0;font-size:var(--text-body);color:var(--muted);line-height:1.58;">${esc(p.summary)}</p>
 
       <div class="gate-row" style="padding:8px 0 0;border-bottom:0;">
-        <div>
-          <div style="font-size:var(--text-meta);font-weight:600;">二进制来源</div>
-          <div class="mono muted" style="font-size:11px;">
+        <div style="min-width:0;">
+          <div style="font-size:var(--text-meta);font-weight:600;">二进制来源与最新 Release</div>
+          <div class="mono muted" style="font-size:11px;line-height:1.45;">
             ${localOv
               ? `已载入本地 ${esc(localOv.filename)} (${formatBytes(localOv.bytes.length)})`
-              : (p.distPath ? `CI Release 自动构建 · SHA-256 ${(p.sha256 || '').slice(0, 10)}…` : '含原厂色彩资产，仅支持本地编译导入')}
+              : (p.distPath
+                ? `${p.releaseTag ? (p.releaseUrl
+                    ? `<a class="release-link-pill" href="${esc(p.releaseUrl)}" target="_blank" rel="noopener noreferrer">${esc(p.releaseTag)} ↗</a>`
+                    : `<span>${esc(p.releaseTag)}</span>`)
+                  : 'CI Release 自动构建'}${p.releasedAt ? ` · ${esc(p.releasedAt.slice(0, 10))}` : ''} · SHA-256 ${(p.sha256 || '').slice(0, 10)}…`
+                : '含松下原厂色彩/规格资产 · 按开源合规须在本地编译导入')}
           </div>
         </div>
         <span class="status-dot-tag ${localOv ? 'is-ok' : (canDownloadReal ? 'is-info' : 'is-warn')}">
-          ${localOv ? '本地就绪' : (canDownloadReal ? 'CI 直下' : '本地构建')}
+          ${localOv ? '本地就绪' : (canDownloadReal ? 'CI 直下' : '需本地编译')}
         </span>
       </div>
+
+      ${(!canDownloadReal || p.assetTier === 'stock_asset') ? (() => {
+        const recipe = getLocalBuildRecipe(p);
+        if (!recipe) return '';
+        if (canDownloadReal) {
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;">
+              <span class="muted" style="font-size:11px;">此插件也可在本机用官方 V3.7 自行重编</span>
+              <button class="btn-ghost" id="insp-open-local-guide" type="button" style="height:24px;padding:0 8px;">本地编译命令 ↗</button>
+            </div>
+          `;
+        }
+        return `
+          <div class="local-build-card" id="insp-local-build-card">
+            <div class="local-build-card-head">
+              <strong>本地编译引导（${esc(p.filename)}）</strong>
+              <span class="status-dot-tag is-warn">${recipe.needsS1m2e ? '需 V3.7 + S1M2E 原厂包' : '需 V3.7 原厂包'}</span>
+            </div>
+            <p class="local-build-card-desc">${esc(recipe.reasonZh)}</p>
+            <div class="driver-cmd-row">
+              <code>${esc(recipe.buildCmd)}</code>
+              <button class="btn-secondary btn-sm" id="insp-copy-build-cmd" type="button">复制</button>
+            </div>
+            <div class="local-build-card-actions">
+              <button class="btn-primary btn-sm" id="insp-open-local-guide" type="button">打开完整本地编译向导</button>
+              <label class="btn-secondary btn-sm" style="cursor:pointer;">
+                <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+                <span>导入已编好的 .LMD</span>
+                <input type="file" id="insp-local-lmd-card" accept=".lmd,.LMD" hidden>
+              </label>
+            </div>
+          </div>
+        `;
+      })() : ''}
 
       <!-- Live 3:2 S5M2 Camera Screen Preview for the Selected Plugin -->
       <div class="insp-block" style="padding-top:12px;">
@@ -4593,10 +4642,9 @@ function renderMarketInspector(pane) {
             <span>下载 .LMD</span>
           </button>
         ` : `
-          <label class="btn-secondary btn-sm btn-full" style="cursor:pointer;">
-            <span>载入本地 .LMD</span>
-            <input type="file" id="insp-local-lmd-alt" accept=".lmd,.LMD" hidden>
-          </label>
+          <button class="btn-secondary btn-sm btn-full" id="insp-open-local-guide-foot" type="button">
+            <span>本地编译向导</span>
+          </button>
         `)}
         <button class="btn-secondary btn-sm btn-full" id="insp-goto-bin" type="button">检测二进制结构</button>
       </div>
@@ -4620,7 +4668,14 @@ function renderMarketInspector(pane) {
   });
   pane.querySelector('#insp-dl-real-lmd')?.addEventListener('click', () => downloadPluginBinary(p));
   pane.querySelector('#insp-local-lmd')?.addEventListener('change', (e) => attachLocalLmdForPlugin(p.id, e.target.files?.[0]));
-  pane.querySelector('#insp-local-lmd-alt')?.addEventListener('change', (e) => attachLocalLmdForPlugin(p.id, e.target.files?.[0]));
+  pane.querySelector('#insp-local-lmd-card')?.addEventListener('change', (e) => attachLocalLmdForPlugin(p.id, e.target.files?.[0]));
+  pane.querySelector('#insp-open-local-guide')?.addEventListener('click', () => openLocalBuildModal(p.id));
+  pane.querySelector('#insp-open-local-guide-foot')?.addEventListener('click', () => openLocalBuildModal(p.id));
+  pane.querySelector('#insp-copy-build-cmd')?.addEventListener('click', async () => {
+    const rec = getLocalBuildRecipe(p);
+    if (!rec) return;
+    try { await navigator.clipboard.writeText(rec.buildCmd); showToast(`已复制 ${p.id} 本地编译命令`); } catch { showToast(rec.buildCmd); }
+  });
   pane.querySelector('#insp-goto-bin')?.addEventListener('click', async () => {
     try {
       const res = await resolvePluginBlob(p, pickedVer, { requireReal: false });
@@ -4960,6 +5015,157 @@ function renderCmdResults(q) {
   });
 }
 
+function openLocalBuildModal(pluginId) {
+  const p = lookupPlugin(pluginId) || lookupPlugin('CINEA2') || PLUGIN_CATALOG[0];
+  const recipe = getLocalBuildRecipe(p);
+  if (!recipe) return;
+  const modal = document.getElementById('local-build-modal');
+  const titleEl = document.getElementById('local-build-modal-title');
+  const subEl = document.getElementById('local-build-modal-sub');
+  const body = document.getElementById('local-build-modal-body');
+
+  const renderBody = () => {
+    const osKey = recipe.osPrereqs[state.localBuildOs] ? state.localBuildOs : 'macos';
+    const osInfo = recipe.osPrereqs[osKey];
+    const localOv = state.localLmdOverrides.get(p.id);
+    const fullScript = [
+      `# ${p.nameZh} (${recipe.filename}) 本地构建脚本 (${osInfo.label})`,
+      osInfo.cmd,
+      '',
+      recipe.cloneCmd,
+      ...(recipe.decryptCmd ? ['', recipe.decryptCmd] : []),
+      '',
+      recipe.buildCmd,
+      recipe.verifyCmd,
+    ].join('\n');
+
+    titleEl.textContent = `${p.nameZh}（${recipe.filename}）· 本地编译向导`;
+    subEl.textContent = recipe.needsS1m2e
+      ? '需要本地准备松下官方 S5M2 V3.7 与 S1M2E 原厂固件，编好后直接拖回本页导入'
+      : (recipe.needsV37 ? '需要本地准备松下官方 S5M2 V3.7 原厂固件，编好后直接拖回本页导入' : '纯源码零固件依赖，本机 clang 即可秒级编译');
+
+    body.innerHTML = `
+      <div class="fw-meta-note">
+        <strong>为什么需要本地编译？</strong> ${esc(recipe.reasonZh)}
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <a class="btn-secondary btn-sm" href="${esc(recipe.panasonicUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">松下全画幅官方固件下载页 ↗</a>
+          <a class="btn-secondary btn-sm" href="${esc(recipe.repoSourceUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">查看 ${esc(p.id)} 插件源码 ↗</a>
+          <button class="btn-secondary btn-sm" id="lb-copy-all" type="button">一键复制完整构建脚本</button>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <span class="insp-block-title" style="margin:0;">选择你的电脑操作系统</span>
+        <div class="segmented lb-os-seg" role="tablist" aria-label="本地编译操作系统">
+          ${Object.entries(recipe.osPrereqs).map(([k, v]) => `
+            <button class="seg-btn ${osKey === k ? 'is-active' : ''}" data-lb-os="${k}" role="tab" aria-selected="${osKey === k ? 'true' : 'false'}" type="button">${esc(v.label)}</button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="lb-modal-step">
+        <div class="lb-step-head">
+          <strong>步骤 1 · 安装 AArch64 编译工具链并克隆 Lumen 仓库</strong>
+          <button class="btn-ghost" data-lb-copy="step1" type="button" style="height:24px;padding:0 8px;">复制</button>
+        </div>
+        <div class="muted" style="font-size:var(--text-meta);">${esc(osInfo.note)}</div>
+        <pre class="code-view lb-code-block">${esc(osInfo.cmd + '\n\n' + recipe.cloneCmd)}</pre>
+      </div>
+
+      ${recipe.decryptCmd ? `
+        <div class="lb-modal-step">
+          <div class="lb-step-head">
+            <strong>步骤 2 · 放置官方原厂固件并按需快速解密（约 1 分钟）</strong>
+            <button class="btn-ghost" data-lb-copy="step2" type="button" style="height:24px;padding:0 8px;">复制</button>
+          </div>
+          <div class="muted" style="font-size:var(--text-meta);line-height:1.5;">
+            从松下官网下载对应原厂包放置于仓库目录：${recipe.requiredFirmwareFiles.map(f => `<span class="mono">${esc(f.name)}</span>（${esc(f.label)}）`).join('、')}。使用 <span class="mono">--targets ... --decompress-pr</span> 仅解密编译所需分区，无需耗时解全包。
+          </div>
+          <pre class="code-view lb-code-block">${esc(recipe.decryptCmd)}</pre>
+        </div>
+      ` : ''}
+
+      <div class="lb-modal-step">
+        <div class="lb-step-head">
+          <strong>步骤 ${recipe.decryptCmd ? '3' : '2'} · 编译并检验 ${esc(recipe.filename)}</strong>
+          <button class="btn-ghost" data-lb-copy="step3" type="button" style="height:24px;padding:0 8px;">复制</button>
+        </div>
+        <pre class="code-view lb-code-block">${esc(recipe.buildCmd + '\n' + recipe.verifyCmd)}</pre>
+      </div>
+
+      <div class="lb-modal-step">
+        <div class="lb-step-head">
+          <strong>步骤 ${recipe.decryptCmd ? '4' : '3'} · 将编好的 ${esc(recipe.filename)} 直接拖入本页导入写卡</strong>
+          ${localOv ? `<span class="status-dot-tag is-ok">已载入 ${esc(localOv.filename)}</span>` : '<span class="status-dot-tag is-muted">等待导入 .LMD</span>'}
+        </div>
+        <div class="stock-drop-compact ${localOv ? 'is-ready' : ''}" id="lb-dropzone">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;font-size:var(--text-body);">
+              ${localOv ? `已校验并就绪：${esc(localOv.filename)} (${formatBytes(localOv.bytes.length)})` : `拖入本地生成的 ${esc(recipe.filename)}`}
+            </div>
+            <div class="mono muted" style="font-size:var(--text-meta);margin-top:2px;">
+              自动校验 64 B LMOD 头、内层 IEEE CRC32 与 LMET v1 元数据，导入后立即支持 3:2 机内预览与一键写入 SD 卡 / Wi-Fi
+            </div>
+          </div>
+          <div class="stock-drop-actions">
+            <label class="btn-primary btn-sm" style="cursor:pointer;">
+              <svg class="ic" aria-hidden="true"><use href="#ic-upload"/></svg>
+              <span>选择 ${esc(recipe.filename)}</span>
+              <input type="file" id="lb-file-input" accept=".lmd,.LMD" hidden>
+            </label>
+          </div>
+        </div>
+      </div>
+    `;
+
+    body.querySelectorAll('[data-lb-os]').forEach(btn => btn.addEventListener('click', () => {
+      state.localBuildOs = btn.dataset.lbOs;
+      renderBody();
+    }));
+
+    const copyMap = {
+      step1: osInfo.cmd + '\n\n' + recipe.cloneCmd,
+      step2: recipe.decryptCmd,
+      step3: recipe.buildCmd + '\n' + recipe.verifyCmd,
+    };
+    body.querySelectorAll('[data-lb-copy]').forEach(btn => btn.addEventListener('click', async () => {
+      const txt = copyMap[btn.dataset.lbCopy] || '';
+      try { await navigator.clipboard.writeText(txt); showToast('已复制该步骤命令'); } catch { showToast(txt); }
+    }));
+    body.querySelector('#lb-copy-all')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(fullScript); showToast(`已复制 ${p.id} 完整构建脚本`); } catch { showToast('复制失败，请手动选中复制'); }
+    });
+
+    const handleFile = async (f) => {
+      if (!f) return;
+      await attachLocalLmdForPlugin(p.id, f);
+      if (state.localLmdOverrides.has(p.id)) {
+        modal.close();
+      } else {
+        renderBody();
+      }
+    };
+    body.querySelector('#lb-file-input')?.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      handleFile(f);
+    });
+    const dz = body.querySelector('#lb-dropzone');
+    if (dz) {
+      dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('is-dragover'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('is-dragover'));
+      dz.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dz.classList.remove('is-dragover');
+        handleFile(e.dataTransfer?.files?.[0]);
+      });
+    }
+  };
+
+  renderBody();
+  if (!modal.open) modal.showModal();
+}
+
 function openSyncModal() {
   const modal = document.getElementById('sync-modal');
   const body = document.getElementById('sync-modal-body');
@@ -4969,6 +5175,8 @@ function openSyncModal() {
   const wifi = sync.wifisrv_binary;
   const commits = Array.isArray(sync.recent_commits) ? sync.recent_commits : [];
   const releases = Array.isArray(sync.public_releases) ? sync.public_releases : [];
+  const downloadablePlugins = PLUGIN_CATALOG.filter(p => Boolean(p.distPath || p.downloadUrl));
+  const localOnlyPlugins = PLUGIN_CATALOG.filter(p => !p.distPath && !p.downloadUrl);
 
   body.innerHTML = `
     <div class="sd-core-grid">
@@ -4982,11 +5190,11 @@ function openSyncModal() {
       </div>
       <div class="kv-pair">
         <span class="kv-k">插件覆盖</span>
-        <span class="kv-v">${stats.total_plugins ?? PLUGIN_CATALOG.length} 枚官方插件 · ${stats.ci_built_plugins ?? PLUGIN_CATALOG.filter(p => p.distPath).length} 枚可直下 · ${stats.hw_verified ?? 0} 真机已验</span>
+        <span class="kv-v">${stats.total_plugins ?? PLUGIN_CATALOG.length} 枚官方插件 · ${downloadablePlugins.length} 枚保留最新 Release 可直下 · ${localOnlyPlugins.length} 枚本地编译引导</span>
       </div>
       <div class="kv-pair">
         <span class="kv-k">同步触发机制</span>
-        <span class="kv-v">Lumen Tag / Release → GitHub Actions 自动同步</span>
+        <span class="kv-v">单插件 Tag (<span class="mono">plugin/&lt;ID&gt;-v*</span>) 与整包 Release 自动同步并保留各插件最新版本</span>
       </div>
     </div>
 
@@ -5012,6 +5220,47 @@ function openSyncModal() {
               <div class="mono muted">${formatBytes(wifi.size)} · CRC32=0x${esc(wifi.crc32)} · SHA256=${esc((wifi.sha256 || '').slice(0, 16))}…</div>
             </div>
           ` : ''}
+        </div>
+      </div>
+    ` : ''}
+
+    <div>
+      <div class="insp-block-title" style="margin-bottom:8px;">各插件保留的最新 Release（${downloadablePlugins.length} 枚可直下）</div>
+      <div class="sync-plugin-grid">
+        ${downloadablePlugins.map(p => {
+          const tag = p.releaseTag || sync.source_tag || `v${p.versions?.[0]?.ver || '1.0.0'}`;
+          const url = p.releaseUrl || (sync.source_repo && sync.source_tag ? `${sync.source_repo}/releases/tag/${sync.source_tag}` : '');
+          return `
+            <div class="sync-plugin-row">
+              <div style="min-width:0;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong class="mono">${esc(p.id)}</strong>
+                  <span class="muted" style="font-size:11px;">v${esc(p.versions?.[0]?.ver || '')}</span>
+                </div>
+                <div class="mono muted" style="font-size:11px;">SHA ${(p.sha256 || '').slice(0, 10)}…${p.releasedAt ? ` · ${esc(p.releasedAt.slice(0, 10))}` : ''}</div>
+              </div>
+              ${url
+                ? `<a class="release-link-pill mono" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(tag)} ↗</a>`
+                : `<span class="status-dot-tag is-info mono">${esc(tag)}</span>`}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+
+    ${localOnlyPlugins.length ? `
+      <div>
+        <div class="insp-block-title" style="margin-bottom:8px;">需本地编译插件（含原厂色彩资产 · 点击打开构建向导）</div>
+        <div class="sync-list">
+          ${localOnlyPlugins.map(p => `
+            <div class="sync-item">
+              <div class="sync-item-top">
+                <span class="mono" style="font-weight:700;">${esc(p.filename)} · ${esc(p.nameZh)}</span>
+                <button class="btn-secondary btn-sm" data-sync-guide="${esc(p.id)}" type="button">打开本地编译向导</button>
+              </div>
+              <div class="muted" style="font-size:11px;">按开源与版权合规要求不公开分发预编译文件，支持按需快速解密后本地编译直拖导入。</div>
+            </div>
+          `).join('')}
         </div>
       </div>
     ` : ''}
@@ -5070,6 +5319,10 @@ function openSyncModal() {
       showToast(err.message || '下载 WIFISRV.ELF 失败');
     }
   });
+  body.querySelectorAll('[data-sync-guide]').forEach(btn => btn.addEventListener('click', () => {
+    modal.close();
+    openLocalBuildModal(btn.dataset.syncGuide);
+  }));
   modal.showModal();
 }
 
@@ -5275,6 +5528,7 @@ async function boot() {
   document.getElementById('progress-modal-close')?.addEventListener('click', () => document.getElementById('progress-modal').close());
   document.getElementById('sync-modal-close')?.addEventListener('click', () => document.getElementById('sync-modal').close());
   document.getElementById('safety-modal-close')?.addEventListener('click', () => document.getElementById('safety-gate-modal').close());
+  document.getElementById('local-build-modal-close')?.addEventListener('click', () => document.getElementById('local-build-modal').close());
 
   const cmdDlg = document.getElementById('cmd-dialog');
   const cmdInput = document.getElementById('cmd-input');
@@ -5283,6 +5537,7 @@ async function boot() {
   document.getElementById('conn-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   document.getElementById('sync-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   document.getElementById('safety-gate-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  document.getElementById('local-build-modal')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {

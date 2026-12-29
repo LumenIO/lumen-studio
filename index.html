@@ -280,6 +280,20 @@
     <div class="modal-body" id="safety-modal-body"></div>
   </dialog>
 
+  <!-- Local Build Guide Modal (for stock_asset plugins that require local firmware assets) -->
+  <dialog class="app-modal" id="local-build-modal" aria-labelledby="local-build-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h2 id="local-build-modal-title">本地编译引导与 .LMD 导入</h2>
+        <p id="local-build-modal-sub">按开源合规要求，含原厂色彩/规格表的插件须在用户本机编译后导入</p>
+      </div>
+      <button class="icon-btn" id="local-build-modal-close" type="button" aria-label="关闭">
+        <svg class="ic" aria-hidden="true"><use href="#ic-close"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" id="local-build-modal-body"></div>
+  </dialog>
+
   <!-- Floating Status Toast -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 </body>

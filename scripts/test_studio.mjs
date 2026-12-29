@@ -19,6 +19,7 @@ import {
   PLUGIN_CATALOG,
   applyStudioRegistryData,
   getL1PatchManifest,
+  getLocalBuildRecipe,
   getPluginById,
   getStudioSync,
 } from '../catalog.js';
@@ -95,6 +96,41 @@ function testRegistryHydration() {
   const lckSvc = getPluginById('LCK_SVC');
   const cinea2 = getPluginById('CINEA2');
   const logc3 = getPluginById('LOGC3');
+
+  // Verify local build recipe generation for stock_asset & pure plugins
+  const a2Recipe = getLocalBuildRecipe(cinea2);
+  assert.equal(a2Recipe.needsV37, true);
+  assert.equal(a2Recipe.needsS1m2e, true);
+  assert.ok(a2Recipe.buildCmd.includes('lumen-build build plugins/cinelike_a2'));
+  assert.ok(a2Recipe.buildCmd.includes('--dec-v37') && a2Recipe.buildCmd.includes('--dec-s1m2e'));
+  assert.ok(a2Recipe.decryptCmd.includes('--targets compress_pr,postboot1_r,postboot3_r,osddata --decompress-pr'));
+  assert.ok(a2Recipe.decryptCmd.includes('--targets compress_pr,osdover --decompress-pr'));
+
+  const lc3Recipe = getLocalBuildRecipe(logc3);
+  assert.equal(lc3Recipe.needsV37, true);
+  assert.equal(lc3Recipe.needsS1m2e, true);
+  assert.ok(lc3Recipe.buildCmd.includes('plugins/arri_logc3'));
+
+  const recRecipe = getLocalBuildRecipe(recMgr);
+  assert.equal(recRecipe.needsV37, true);
+  assert.equal(recRecipe.needsS1m2e, false);
+  assert.ok(recRecipe.buildCmd.includes('plugins/rec_mgr'));
+
+  const sdbRecipe = getLocalBuildRecipe(sdbench);
+  assert.equal(sdbRecipe.needsV37, false);
+  assert.equal(sdbRecipe.needsS1m2e, false);
+  assert.equal(sdbRecipe.decryptCmd, '');
+
+  // Verify per-plugin release_tag / release_url hydration when present
+  const patchedIdx = structuredClone(indexDoc);
+  const sdbRaw = patchedIdx.plugins.find(x => x.plugin_id === 'SDBENCH');
+  sdbRaw.release_tag = 'plugin/SDBENCH-v1.0.0';
+  sdbRaw.release_url = 'https://github.com/LumenIO/lumen/releases/tag/plugin/SDBENCH-v1.0.0';
+  sdbRaw.released_at = '2026-12-29T09:00:00Z';
+  applyStudioRegistryData(patchedIdx, syncDoc, l1Doc);
+  assert.equal(getPluginById('SDBENCH').releaseTag, 'plugin/SDBENCH-v1.0.0');
+  assert.equal(getPluginById('SDBENCH').releaseUrl, 'https://github.com/LumenIO/lumen/releases/tag/plugin/SDBENCH-v1.0.0');
+  applyStudioRegistryData(indexDoc, syncDoc, l1Doc);
 
   assert.ok(sdbench && sdbench.distPath === 'dist/SDBENCH.LMD', 'SDBENCH hydrated with distPath');
   assert.ok(ramdump && ramdump.verifyTier === 'hw_verified', 'RAMDUMP hydrated as hw_verified');

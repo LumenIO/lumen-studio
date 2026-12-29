@@ -1199,6 +1199,101 @@ export function getL1PatchManifest() {
   return l1PatchManifestState;
 }
 
+export const PANASONIC_FULLFRAME_FW_URL = 'https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/index4.html';
+
+export function getLocalBuildRecipe(plugin) {
+  if (!plugin) return null;
+  const id = String(plugin.id || '').toUpperCase();
+  const repoPath = plugin.repoPath || `plugins/${id.toLowerCase()}`;
+  const fallbackAssets = (id === 'CINEA2' || id === 'LOGC3')
+    ? ['dec_v37', 'dec_s1m2e']
+    : (id === 'REC_MGR' ? ['dec_v37'] : []);
+  const needsAssets = Array.isArray(plugin.needsAssets) && plugin.needsAssets.length
+    ? [...plugin.needsAssets]
+    : fallbackAssets;
+  const needsV37 = needsAssets.includes('dec_v37');
+  const needsS1m2e = needsAssets.includes('dec_s1m2e');
+
+  const reasonZh = (id === 'CINEA2' || id === 'LOGC3')
+    ? `${id}.LMD 在编译期会从松下官方 S1M2E 与 S5M2 V3.7 固件中提取专有 17³ 3D LUT、色调曲线与图标数据。为遵守版权与开源发布红线，公开仓库与 CI 严禁分发预编译二进制，需在你的电脑上用官方原厂包本地编译后直接拖回本页写卡。`
+    : (needsV37
+      ? `${id}.LMD 编译期需读取本地解密的 S5M2 V3.7 分区以核对指令锚点与规格表；你既可使用最新已验证 Release，也可随时按以下步骤在本地从源码重新编译。`
+      : `${id}.LMD 为纯开源 C 插件，无需任何原厂固件即可在本地用 clang + lumen-sdk 一键编译。`);
+
+  const osPrereqs = {
+    macos: {
+      label: 'macOS',
+      cmd: 'brew install llvm python3\nexport PATH="$(brew --prefix llvm)/bin:$PATH"',
+      note: '需要 Homebrew LLVM（含支持 AArch64 交叉编译的 clang/lld）与 Python 3.10+。',
+    },
+    linux: {
+      label: 'Linux',
+      cmd: 'sudo apt-get update && sudo apt-get install -y git clang lld python3 python3-pip',
+      note: 'Ubuntu 22.04+ / Debian 12+ 自带支持 --target=aarch64-none-elf 的 clang 与 lld。',
+    },
+    windows: {
+      label: 'Windows WSL2',
+      cmd: '# 在 PowerShell 运行 wsl --install 装好 Ubuntu 后，于 WSL 终端执行：\nsudo apt-get update && sudo apt-get install -y git clang lld python3 python3-pip',
+      note: 'Windows 强烈建议在 WSL2 Ubuntu 中完成构建，编译产物直接在 Windows 资源管理器拖回本页即可。',
+    },
+  };
+
+  const cloneCmd = [
+    'git clone https://github.com/LumenIO/lumen.git',
+    'cd lumen',
+    'python3 -m pip install -e ./sdk lz4 capstone',
+  ].join('\n');
+
+  const decryptLines = [];
+  if (needsV37) {
+    decryptLines.push(
+      '# 解密 S5M2 V3.7 所需 4 个分区并自动 LZ4 解压（按需提取约 1 分钟）',
+      'python3 tools/packaging/upd_extract.py \\',
+      '  --upd firmware/S5m2_V37.bin --key <S5M2_AES_KEY_HEX> \\',
+      '  --targets compress_pr,postboot1_r,postboot3_r,osddata --decompress-pr \\',
+      '  --out work/dec_v37_full',
+    );
+  }
+  if (needsS1m2e) {
+    if (decryptLines.length) decryptLines.push('');
+    decryptLines.push(
+      '# 解密 S1M2E 官方固件所需 2 个分区并自动 LZ4 解压（提取原厂色彩 LUT/图标）',
+      'python3 tools/packaging/upd_extract.py \\',
+      '  --upd firmware/S1m2EV15.bin --key <S1M2E_AES_KEY_HEX> \\',
+      '  --targets compress_pr,osdover --decompress-pr \\',
+      '  --out work/dec_s1m2e_full',
+    );
+  }
+  const decryptCmd = decryptLines.join('\n');
+
+  const assetFlags = [];
+  if (needsV37) assetFlags.push('--dec-v37 work/dec_v37_full');
+  if (needsS1m2e) assetFlags.push('--dec-s1m2e work/dec_s1m2e_full');
+  const buildCmd = `lumen-build build ${repoPath}${assetFlags.length ? ' ' + assetFlags.join(' ') : ''} --out ${id}.LMD`;
+  const verifyCmd = `lumen-build info ${id}.LMD`;
+
+  return {
+    pluginId: id,
+    filename: `${id}.LMD`,
+    repoPath,
+    repoSourceUrl: `https://github.com/LumenIO/lumen/tree/main/${repoPath}`,
+    panasonicUrl: PANASONIC_FULLFRAME_FW_URL,
+    needsAssets,
+    needsV37,
+    needsS1m2e,
+    requiredFirmwareFiles: [
+      ...(needsV37 ? [{ name: 'firmware/S5m2_V37.bin', label: 'DC-S5M2 Ver.3.7 官方固件' }] : []),
+      ...(needsS1m2e ? [{ name: 'firmware/S1m2EV15.bin', label: 'DC-S1M2E Ver.1.5 官方固件' }] : []),
+    ],
+    reasonZh,
+    osPrereqs,
+    cloneCmd,
+    decryptCmd,
+    buildCmd,
+    verifyCmd,
+  };
+}
+
 export function applyStudioRegistryData(indexDoc, syncDoc, l1PatchDoc = null) {
   if (indexDoc && Array.isArray(indexDoc.plugins)) {
     const byId = new Map(PLUGIN_CATALOG.map(p => [p.id, p]));
@@ -1230,6 +1325,11 @@ export function applyStudioRegistryData(indexDoc, syncDoc, l1PatchDoc = null) {
           optionalPlugin: reg.bundle === 'optional',
           repo: reg.repo || 'https://github.com/LumenIO/lumen',
           repoPath: reg.path || '',
+          needsAssets: Array.isArray(reg.needs_assets) ? [...reg.needs_assets] : [],
+          releaseTag: reg.release_tag || '',
+          releaseUrl: reg.release_url || '',
+          releasedAt: reg.released_at || '',
+          sourceReleaseDownloadUrl: reg.source_release_download_url || '',
           versions: [{
             ver: reg.version || '1.0.0',
             minAbi: reg.core_abi_min ?? 11,
@@ -1240,6 +1340,9 @@ export function applyStudioRegistryData(indexDoc, syncDoc, l1PatchDoc = null) {
             sha256: reg.sha256 || '',
             distPath: reg.dist_path || '',
             downloadUrl: reg.download_url || '',
+            releaseTag: reg.release_tag || '',
+            releaseUrl: reg.release_url || '',
+            releasedAt: reg.released_at || '',
             commit: reg.git_commit || '—',
             notes: reg.summary || '',
             hasLmet: true,
@@ -1268,6 +1371,11 @@ export function applyStudioRegistryData(indexDoc, syncDoc, l1PatchDoc = null) {
         entry.optionalPlugin = reg.bundle === 'optional';
         entry.repo = reg.repo || entry.repo || 'https://github.com/LumenIO/lumen';
         entry.repoPath = reg.path || entry.repoPath || '';
+        entry.needsAssets = Array.isArray(reg.needs_assets) ? [...reg.needs_assets] : (entry.needsAssets || []);
+        entry.releaseTag = reg.release_tag || '';
+        entry.releaseUrl = reg.release_url || '';
+        entry.releasedAt = reg.released_at || '';
+        entry.sourceReleaseDownloadUrl = reg.source_release_download_url || '';
         const v0 = entry.versions?.[0];
         if (v0) {
           if (reg.version) v0.ver = reg.version;
@@ -1279,6 +1387,9 @@ export function applyStudioRegistryData(indexDoc, syncDoc, l1PatchDoc = null) {
           if (reg.git_commit) v0.commit = reg.git_commit;
           v0.distPath = reg.dist_path || '';
           v0.downloadUrl = reg.download_url || '';
+          v0.releaseTag = reg.release_tag || '';
+          v0.releaseUrl = reg.release_url || '';
+          v0.releasedAt = reg.released_at || '';
         }
       }
       entry.distPath = reg.dist_path || '';

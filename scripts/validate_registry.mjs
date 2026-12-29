@@ -79,9 +79,23 @@ function validateEntry(file, entry) {
     checkPublicSafetyName(entry.download_url, file);
     assert(SHA256_RE.test(entry.sha256 || ''), `${file}: download_url requires lowercase 64-hex sha256`);
   }
+  if (entry.release_tag) {
+    assert(typeof entry.release_tag === 'string' && entry.release_tag.trim().length > 0, `${file}: invalid release_tag`);
+  }
+  if (entry.release_url) {
+    assert(typeof entry.release_url === 'string' && entry.release_url.startsWith('https://'), `${file}: release_url must use https://`);
+  }
+  if (entry.source_release_download_url) {
+    assert(entry.source_release_download_url.startsWith('https://'), `${file}: source_release_download_url must use https://`);
+    checkPublicSafetyName(entry.source_release_download_url, file);
+  }
+  if (entry.needs_assets) {
+    assert(Array.isArray(entry.needs_assets) && entry.needs_assets.every(x => typeof x === 'string'), `${file}: needs_assets must be string[]`);
+  }
   if (entry.plugin_id === 'CINEA2' || entry.plugin_id === 'LOGC3') {
     assert(!entry.download_url, `${file}: stock color-science plugins must not publish public binary download_url`);
     assert(!entry.dist_path, `${file}: stock color-science plugins must not publish public dist_path`);
+    assert(!entry.source_release_download_url, `${file}: stock color-science plugins must not publish source_release_download_url`);
   }
 }
 
@@ -98,6 +112,12 @@ function validateSyncManifest() {
   if (doc.wifisrv_binary) {
     if (doc.wifisrv_binary.sha256) assert(SHA256_RE.test(doc.wifisrv_binary.sha256), 'studio_sync.json: invalid wifisrv_binary.sha256');
     if (doc.wifisrv_binary.dist_path) checkPublicSafetyName(doc.wifisrv_binary.dist_path, 'studio_sync.json:wifisrv_binary');
+  }
+  for (const pr of (doc.plugin_releases || [])) {
+    assert(ID_RE.test(pr.plugin_id || ''), `studio_sync.json: invalid plugin_releases entry ${pr.plugin_id}`);
+    assert(pr.plugin_id !== 'CINEA2' && pr.plugin_id !== 'LOGC3', `studio_sync.json: forbidden plugin ${pr.plugin_id} in plugin_releases`);
+    if (pr.dist_path) checkPublicSafetyName(pr.dist_path, `studio_sync.json:plugin_releases:${pr.plugin_id}`);
+    if (pr.sha256) assert(SHA256_RE.test(pr.sha256), `studio_sync.json: invalid sha256 for ${pr.plugin_id}`);
   }
   for (const rel of (doc.public_releases || [])) {
     assert(rel.status === 'hw_verified' || rel.status === 'qemu_verified', `studio_sync.json: unverified release ${rel.tag} leaked`);
